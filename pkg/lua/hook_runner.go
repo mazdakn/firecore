@@ -49,6 +49,7 @@ type HookRunner struct {
 
 func NewHookRunner(scriptFile string) (*HookRunner, error) {
 	L := gopherlua.NewState()
+	registerHelpers(L)
 
 	if err := L.DoFile(scriptFile); err != nil {
 		L.Close()

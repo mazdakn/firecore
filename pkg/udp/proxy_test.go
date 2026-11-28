@@ -1,12 +1,15 @@
 package udp
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -213,5 +216,212 @@ end
 	}
 	if got := string(buf[:n]); got != "alt:rerouted" {
 		t.Fatalf("unexpected redirected reply: got %q, want %q", got, "alt:rerouted")
+	}
+}
+
+func startUDPProxyWithFile(t *testing.T, remoteAddr, scriptPath string) netip.AddrPort {
+	t.Helper()
+
+	runner, err := luaHooks.NewHookRunner(scriptPath)
+	if err != nil {
+		t.Fatalf("new hook runner from %s: %v", scriptPath, err)
+	}
+	t.Cleanup(runner.Close)
+
+	listener, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
+	if err != nil {
+		t.Fatalf("listen proxy udp: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = Serve(ctx, listener, remoteAddr, runner, 2*time.Second)
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		_ = listener.Close()
+		<-done
+	})
+
+	return listener.LocalAddr().(*net.UDPAddr).AddrPort()
+}
+
+func TestUDPProxyWireGuardHeaderObfuscation(t *testing.T) {
+	scriptPath := filepath.Join("..", "..", "scripts", "wg_header_obfs.lua")
+
+	const (
+		h1 uint32 = 0x4a7f2c91
+		h2 uint32 = 0x8b1e6d52
+		h4 uint32 = 0x6e25f8b4
+	)
+
+	// Fake WireGuard server: verifies standard WG headers and replies with WG responses.
+	wgServer, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
+	if err != nil {
+		t.Fatalf("listen fake wg server: %v", err)
+	}
+	t.Cleanup(func() { _ = wgServer.Close() })
+	wgServerAddr := wgServer.LocalAddr().(*net.UDPAddr).AddrPort()
+
+	var serverSeenMu sync.Mutex
+	var serverSeen [][]byte
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, addr, err := wgServer.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			pkt := append([]byte(nil), buf[:n]...)
+			serverSeenMu.Lock()
+			serverSeen = append(serverSeen, pkt)
+			serverSeenMu.Unlock()
+
+			if len(pkt) < 4 {
+				continue
+			}
+			switch binary.LittleEndian.Uint32(pkt[:4]) {
+			case 1: // Handshake Initiation -> reply with Handshake Response (92 bytes)
+				resp := make([]byte, 92)
+				binary.LittleEndian.PutUint32(resp[:4], 2)
+				copy(resp[4:], []byte("wg-handshake-response"))
+				_, _ = wgServer.WriteToUDPAddrPort(resp, addr)
+			case 4: // Transport Data -> echo back as Transport Data
+				_, _ = wgServer.WriteToUDPAddrPort(pkt, addr)
+			}
+		}
+	}()
+
+	// Start server-side fabricate proxy (de-obfuscates inbound, obfuscates replies).
+	t.Setenv("WG_OBFS_MODE", "server")
+	serverProxyAddr := startUDPProxyWithFile(t, wgServerAddr.String(), scriptPath)
+
+	// Wire-tap relay sitting between client proxy and server proxy to verify on-wire headers.
+	wireTap, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
+	if err != nil {
+		t.Fatalf("listen wire tap: %v", err)
+	}
+	t.Cleanup(func() { _ = wireTap.Close() })
+	wireTapAddr := wireTap.LocalAddr().(*net.UDPAddr).AddrPort()
+
+	wireUpstream, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(serverProxyAddr))
+	if err != nil {
+		t.Fatalf("dial server proxy from wire tap: %v", err)
+	}
+	t.Cleanup(func() { _ = wireUpstream.Close() })
+
+	var wireMu sync.Mutex
+	var wireOutbound, wireInbound [][]byte
+	var lastClientAddr netip.AddrPort
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, addr, err := wireTap.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			pkt := append([]byte(nil), buf[:n]...)
+			wireMu.Lock()
+			lastClientAddr = addr
+			wireOutbound = append(wireOutbound, pkt)
+			wireMu.Unlock()
+			_, _ = wireUpstream.Write(pkt)
+		}
+	}()
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := wireUpstream.Read(buf)
+			if err != nil {
+				return
+			}
+			pkt := append([]byte(nil), buf[:n]...)
+			wireMu.Lock()
+			wireInbound = append(wireInbound, pkt)
+			dst := lastClientAddr
+			wireMu.Unlock()
+			if dst.IsValid() {
+				_, _ = wireTap.WriteToUDPAddrPort(pkt, dst)
+			}
+		}
+	}()
+
+	// Start client-side fabricate proxy pointing at the wire-tap relay.
+	t.Setenv("WG_OBFS_MODE", "client")
+	clientProxyAddr := startUDPProxyWithFile(t, wireTapAddr.String(), scriptPath)
+
+	wgClient, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(clientProxyAddr))
+	if err != nil {
+		t.Fatalf("dial client proxy: %v", err)
+	}
+	defer wgClient.Close()
+
+	// 1. Send WireGuard Handshake Initiation (148 bytes, type=1).
+	initPkt := make([]byte, 148)
+	binary.LittleEndian.PutUint32(initPkt[:4], 1)
+	copy(initPkt[4:], []byte("wg-handshake-init"))
+
+	if _, err := wgClient.Write(initPkt); err != nil {
+		t.Fatalf("write handshake init: %v", err)
+	}
+
+	_ = wgClient.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 1024)
+	n, err := wgClient.Read(buf)
+	if err != nil {
+		t.Fatalf("read handshake response: %v", err)
+	}
+	if n != 92 || binary.LittleEndian.Uint32(buf[:4]) != 2 {
+		t.Fatalf("unexpected handshake response: len=%d header=0x%08x", n, binary.LittleEndian.Uint32(buf[:4]))
+	}
+	if !bytes.HasPrefix(buf[4:n], []byte("wg-handshake-response")) {
+		t.Fatalf("unexpected handshake response body: %q", buf[4:25])
+	}
+
+	// 2. Send WireGuard Transport Data (48 bytes, type=4).
+	dataPkt := make([]byte, 48)
+	binary.LittleEndian.PutUint32(dataPkt[:4], 4)
+	copy(dataPkt[4:], []byte("wg-encrypted-transport-payload"))
+
+	if _, err := wgClient.Write(dataPkt); err != nil {
+		t.Fatalf("write transport data: %v", err)
+	}
+
+	_ = wgClient.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, err = wgClient.Read(buf)
+	if err != nil {
+		t.Fatalf("read transport echo: %v", err)
+	}
+	if !bytes.Equal(buf[:n], dataPkt) {
+		t.Fatalf("transport roundtrip mismatch: got %x, want %x", buf[:n], dataPkt)
+	}
+
+	// Verify packets captured on the wire used H1/H2/H4 rather than WireGuard 1/2/4.
+	wireMu.Lock()
+	defer wireMu.Unlock()
+	if len(wireOutbound) != 2 || len(wireInbound) != 2 {
+		t.Fatalf("expected 2 outbound and 2 inbound wire packets, got %d and %d", len(wireOutbound), len(wireInbound))
+	}
+	if got := binary.LittleEndian.Uint32(wireOutbound[0][:4]); got != h1 {
+		t.Fatalf("wire handshake init header: got 0x%08x, want 0x%08x", got, h1)
+	}
+	if got := binary.LittleEndian.Uint32(wireInbound[0][:4]); got != h2 {
+		t.Fatalf("wire handshake resp header: got 0x%08x, want 0x%08x", got, h2)
+	}
+	if got := binary.LittleEndian.Uint32(wireOutbound[1][:4]); got != h4 {
+		t.Fatalf("wire transport out header: got 0x%08x, want 0x%08x", got, h4)
+	}
+	if got := binary.LittleEndian.Uint32(wireInbound[1][:4]); got != h4 {
+		t.Fatalf("wire transport in header: got 0x%08x, want 0x%08x", got, h4)
+	}
+
+	// Verify the fake WG server saw exact original packets.
+	serverSeenMu.Lock()
+	defer serverSeenMu.Unlock()
+	if len(serverSeen) != 2 || !bytes.Equal(serverSeen[0], initPkt) || !bytes.Equal(serverSeen[1], dataPkt) {
+		t.Fatalf("fake WG server did not receive expected unobfuscated packets (count=%d)", len(serverSeen))
 	}
 }
