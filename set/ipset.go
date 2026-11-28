@@ -19,7 +19,7 @@ func parseCIDROrIP(v string) (netip.Prefix, error) {
 	return netip.Prefix{}, fmt.Errorf("invalid IP/CIDR %q", v)
 }
 
-// IPSet is a Set of IP addresses and CIDR blocks. Exact single-IP entries
+// IPSet is a set of IP addresses and CIDR blocks. Exact single-IP entries
 // (/32 for IPv4, /128 for IPv6) are stored in the embedded set[netip.Addr]
 // for O(1) lookup, while CIDR subnets are stored in nets.
 type IPSet struct {
@@ -30,7 +30,7 @@ type IPSet struct {
 // NewIPSet returns an empty IPSet.
 func NewIPSet() *IPSet {
 	return &IPSet{
-		set: *New[netip.Addr](),
+		set: *newSet[netip.Addr](),
 	}
 }
 
@@ -59,7 +59,7 @@ func toPrefix(op string, v any) (netip.Prefix, error) {
 
 // Add inserts a value into the set. v must be either a netip.Prefix, a
 // netip.Addr, or a string representing an IP address (e.g. "10.0.0.1") or a
-// CIDR block (e.g. "10.0.0.0/8"). It implements the Set interface.
+// CIDR block (e.g. "10.0.0.0/8").
 func (s *IPSet) Add(v any) error {
 	prefix, err := toPrefix("IPSet.Add", v)
 	if err != nil {
@@ -77,7 +77,7 @@ func (s *IPSet) Add(v any) error {
 
 // Delete removes a value from the set. v accepts the same types as Add: a
 // netip.Prefix, a netip.Addr, or a string representing an IP address or CIDR
-// block. It implements the Set interface.
+// block.
 func (s *IPSet) Delete(v any) error {
 	prefix, err := toPrefix("IPSet.Delete", v)
 	if err != nil {
@@ -93,20 +93,8 @@ func (s *IPSet) Delete(v any) error {
 	return nil
 }
 
-// Match reports whether v is contained in any network in the set.
-// v must be a netip.Addr. It implements the Set interface.
-func (s *IPSet) Match(v any) bool {
-	ip, ok := v.(netip.Addr)
-	if !ok {
-		return false
-	}
-	return s.MatchIP(ip)
-}
-
-// MatchIP reports whether ip is contained in any network in the set. Unlike
-// Match, it takes a concrete netip.Addr rather than any, letting callers on
-// the packet-matching hot path avoid interface-boxing it.
-func (s *IPSet) MatchIP(ip netip.Addr) bool {
+// Match reports whether ip is contained in any address or network in the set.
+func (s *IPSet) Match(ip netip.Addr) bool {
 	if s.Exists(ip) {
 		return true
 	}
@@ -120,11 +108,7 @@ func (s *IPSet) MatchIP(ip netip.Addr) bool {
 
 // MatchEndpoint implements EndpointSet by matching against ap.Addr().
 func (s *IPSet) MatchEndpoint(ap netip.AddrPort, _ string) bool {
-	return s.MatchIP(ap.Addr())
-}
-
-func (s *IPSet) Type() Type {
-	return TypeIP
+	return s.Match(ap.Addr())
 }
 
 // String returns a human-readable representation of the IPSet.

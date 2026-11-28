@@ -1312,7 +1312,7 @@ func TestInlineOptionDoesNotMutateNamedSet(t *testing.T) {
 	// Combining WithSrcSet(sharedPorts) and WithSrcPort(8080) must not add
 	// 8080 to sharedPorts, and must require both conditions to hold.
 	r := mustNew(WithSrcSet(sharedPorts), WithSrcPort(8080))
-	if sharedPorts.MatchPort(8080) {
+	if sharedPorts.Match(8080) {
 		t.Fatal("WithSrcPort mutated caller-owned named PortSet")
 	}
 	if r.Match(mustNewPacket(t, packet.WithSrcPort(80))) {
@@ -1325,7 +1325,7 @@ func TestInlineOptionDoesNotMutateNamedSet(t *testing.T) {
 	// Same isolation for negated sets: neither 80 (named) nor 8080 (inline)
 	// should match, while 443 should match, and sharedPorts remains unchanged.
 	rNot := mustNew(WithNotSrcSet(sharedPorts), WithNotSrcPort(8080))
-	if sharedPorts.MatchPort(8080) {
+	if sharedPorts.Match(8080) {
 		t.Fatal("WithNotSrcPort mutated caller-owned named PortSet")
 	}
 	if rNot.Match(mustNewPacket(t, packet.WithSrcPort(80))) {

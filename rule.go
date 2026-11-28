@@ -76,16 +76,16 @@ func (f *endpointFilter) match(ap netip.AddrPort, iface string, negate bool) boo
 	if f == nil {
 		return true
 	}
-	if f.ips != nil && f.ips.MatchIP(ap.Addr()) == negate {
+	if f.ips != nil && f.ips.Match(ap.Addr()) == negate {
 		return false
 	}
-	if f.ports != nil && f.ports.MatchPort(ap.Port()) == negate {
+	if f.ports != nil && f.ports.Match(ap.Port()) == negate {
 		return false
 	}
-	if f.ipPorts != nil && f.ipPorts.MatchIPPort(ap) == negate {
+	if f.ipPorts != nil && f.ipPorts.Match(ap) == negate {
 		return false
 	}
-	if f.ifaces != nil && f.ifaces.MatchIface(iface) == negate {
+	if f.ifaces != nil && f.ifaces.Match(iface) == negate {
 		return false
 	}
 	for _, s := range f.named {
@@ -98,7 +98,7 @@ func (f *endpointFilter) match(ap netip.AddrPort, iface string, negate bool) boo
 
 func addToSet[S interface {
 	comparable
-	set.Set
+	Add(any) error
 }](slot *S, newSet func() S, val any) error {
 	var zero S
 	if *slot == zero {
@@ -350,10 +350,10 @@ func (r *Rule) MatchWithConntrackState(pkt *packet.Packet, state conntrack.State
 }
 
 func (r *Rule) match(pkt *packet.Packet, state conntrack.State) bool {
-	if r.protos != nil && !r.protos.MatchProto(pkt.Proto) {
+	if r.protos != nil && !r.protos.Match(pkt.Proto) {
 		return false
 	}
-	if r.notProtos != nil && r.notProtos.MatchProto(pkt.Proto) {
+	if r.notProtos != nil && r.notProtos.Match(pkt.Proto) {
 		return false
 	}
 	if !r.src.match(pkt.Src, pkt.Metadata.IngressIface, false) {

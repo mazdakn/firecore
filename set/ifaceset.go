@@ -18,12 +18,11 @@ type IfaceSet struct {
 
 // NewIfaceSet returns an empty IfaceSet.
 func NewIfaceSet() *IfaceSet {
-	return &IfaceSet{*New[string]()}
+	return &IfaceSet{*newSet[string]()}
 }
 
 // Add inserts a value into the set. v must be a non-empty string interface
 // name of at most maxIfaceNameLen bytes, containing no '/' or whitespace.
-// It implements the Set interface.
 func (s *IfaceSet) Add(v any) error {
 	switch val := v.(type) {
 	case string:
@@ -53,8 +52,7 @@ func validateIfaceName(name string) error {
 	return nil
 }
 
-// Delete removes a value from the set. v must be a string interface name. It
-// implements the Set interface.
+// Delete removes a value from the set. v must be a string interface name.
 func (s *IfaceSet) Delete(v any) error {
 	switch val := v.(type) {
 	case string:
@@ -65,30 +63,14 @@ func (s *IfaceSet) Delete(v any) error {
 	}
 }
 
-// Match reports whether v is present in the set. v must be a string interface
-// name. It implements the Set interface.
-func (s *IfaceSet) Match(v any) bool {
-	iface, ok := v.(string)
-	if !ok {
-		return false
-	}
-	return s.MatchIface(iface)
-}
-
-// MatchIface reports whether iface is present in the set. Unlike Match, it
-// takes a concrete string rather than any, letting callers on the
-// packet-matching hot path avoid interface-boxing it.
-func (s *IfaceSet) MatchIface(iface string) bool {
+// Match reports whether iface is present in the set.
+func (s *IfaceSet) Match(iface string) bool {
 	return s.Exists(iface)
 }
 
 // MatchEndpoint implements EndpointSet by matching against iface.
 func (s *IfaceSet) MatchEndpoint(_ netip.AddrPort, iface string) bool {
-	return s.MatchIface(iface)
-}
-
-func (s *IfaceSet) Type() Type {
-	return TypeIface
+	return s.Match(iface)
 }
 
 // String returns a human-readable representation of the IfaceSet.

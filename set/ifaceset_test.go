@@ -73,16 +73,6 @@ func TestIfaceSetMatch(t *testing.T) {
 	}
 }
 
-func TestIfaceSetMatchWrongType(t *testing.T) {
-	s := NewIfaceSet()
-	if err := s.Add("eth0"); err != nil {
-		t.Fatalf("s.Add(eth0) unexpected error: %v", err)
-	}
-	if s.Match(42) {
-		t.Errorf("s.Match(42) = true; want false")
-	}
-}
-
 func TestIfaceSetStringOneIface(t *testing.T) {
 	s := NewIfaceSet()
 	if err := s.Add("eth0"); err != nil {

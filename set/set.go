@@ -3,17 +3,25 @@ package set
 import (
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 )
+
+// EndpointSet is implemented by sets that match a packet's source or
+// destination endpoint (address, port, address:port, or interface).
+// ProtoSet intentionally does not implement EndpointSet.
+type EndpointSet interface {
+	MatchEndpoint(ap netip.AddrPort, iface string) bool
+}
 
 // set is a generic set data type.
 type set[T comparable] struct {
 	items map[T]struct{}
 }
 
-// New returns an empty set.
-func New[T comparable]() *set[T] {
+// newSet returns an empty set.
+func newSet[T comparable]() *set[T] {
 	return &set[T]{items: make(map[T]struct{})}
 }
 

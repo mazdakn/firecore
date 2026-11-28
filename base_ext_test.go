@@ -64,7 +64,7 @@ func mustParsePort(t *testing.T, raw string) port.Port {
 	return *p
 }
 
-func mustAddToSet(t *testing.T, s set.Set, value any) {
+func mustAddToSet(t *testing.T, s interface{ Add(any) error }, value any) {
 	t.Helper()
 
 	if err := s.Add(value); err != nil {

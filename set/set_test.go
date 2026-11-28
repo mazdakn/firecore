@@ -6,7 +6,7 @@ import (
 )
 
 func TestSetAdd(t *testing.T) {
-	s := New[string]()
+	s := newSet[string]()
 
 	s.Add("foo")
 	if !s.Exists("foo") {
@@ -18,7 +18,7 @@ func TestSetAdd(t *testing.T) {
 }
 
 func TestSetDelete(t *testing.T) {
-	s := New[int]()
+	s := newSet[int]()
 
 	s.Add(1)
 	s.Add(2)
@@ -36,7 +36,7 @@ func TestSetDelete(t *testing.T) {
 }
 
 func TestSetExists(t *testing.T) {
-	s := New[string]()
+	s := newSet[string]()
 
 	if s.Exists("missing") {
 		t.Error("expected missing to not exist in set")
@@ -48,24 +48,6 @@ func TestSetExists(t *testing.T) {
 	}
 	if s.Exists("missing") {
 		t.Error("expected missing to not exist in set")
-	}
-}
-
-func TestSetTypes(t *testing.T) {
-	if got := NewIPSet().Type(); got != TypeIP {
-		t.Errorf("NewIPSet().Type() = %v; want %v", got, TypeIP)
-	}
-	if got := NewPortSet().Type(); got != TypePort {
-		t.Errorf("NewPortSet().Type() = %v; want %v", got, TypePort)
-	}
-	if got := NewProtoSet().Type(); got != TypeProto {
-		t.Errorf("NewProtoSet().Type() = %v; want %v", got, TypeProto)
-	}
-	if got := NewIPPortSet().Type(); got != TypeIPPort {
-		t.Errorf("NewIPPortSet().Type() = %v; want %v", got, TypeIPPort)
-	}
-	if got := NewIfaceSet().Type(); got != TypeIface {
-		t.Errorf("NewIfaceSet().Type() = %v; want %v", got, TypeIface)
 	}
 }
 
@@ -116,7 +98,7 @@ func TestEndpointSetMatchEndpoint(t *testing.T) {
 	}
 
 	// ProtoSet must not satisfy EndpointSet.
-	var ps Set = NewProtoSet()
+	var ps any = NewProtoSet()
 	if _, ok := ps.(EndpointSet); ok {
 		t.Error("ProtoSet should not implement EndpointSet")
 	}

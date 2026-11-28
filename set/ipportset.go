@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/mazdakn/firecore/port"
@@ -12,24 +11,28 @@ import (
 
 type ipPortMember struct {
 	net   netip.Prefix
-	start uint16
-	end   uint16
+	ports portRange
+}
+
+func exactIPPortMember(ap netip.AddrPort) ipPortMember {
+	addr := ap.Addr()
+	p := ap.Port()
+	return ipPortMember{
+		net:   netip.PrefixFrom(addr, addr.BitLen()),
+		ports: portRange{p, p},
+	}
 }
 
 func (m ipPortMember) isExact() bool {
-	return m.net.IsSingleIP() && m.start == m.end
+	return m.net.IsSingleIP() && m.ports.start == m.ports.end
 }
 
 func (m ipPortMember) addrPort() netip.AddrPort {
-	return netip.AddrPortFrom(m.net.Addr(), m.start)
+	return netip.AddrPortFrom(m.net.Addr(), m.ports.start)
 }
 
 func (m ipPortMember) String() string {
-	portExpr := strconv.Itoa(int(m.start))
-	if m.end > m.start {
-		portExpr = fmt.Sprintf("%d-%d", m.start, m.end)
-	}
-	return fmt.Sprintf("%s,%s", m.net.String(), portExpr)
+	return m.net.String() + "," + m.ports.String()
 }
 
 // IPPortSet matches an IP and port pair. Exact (single-IP, single-port)
@@ -43,8 +46,7 @@ type IPPortSet struct {
 // NewIPPortSet returns an empty IPPortSet.
 func NewIPPortSet() *IPPortSet {
 	return &IPPortSet{
-		set:     *New[netip.AddrPort](),
-		members: nil,
+		set: *newSet[netip.AddrPort](),
 	}
 }
 
@@ -89,13 +91,7 @@ func toIPPortMember(op string, v any) (ipPortMember, error) {
 		if !val.IsValid() {
 			return ipPortMember{}, fmt.Errorf("%s: netip.AddrPort must be valid", op)
 		}
-		addr := val.Addr()
-		p := val.Port()
-		return ipPortMember{
-			net:   netip.PrefixFrom(addr, addr.BitLen()),
-			start: p,
-			end:   p,
-		}, nil
+		return exactIPPortMember(val), nil
 	case string:
 		return parseIPPortMember(val)
 	default:
@@ -103,57 +99,31 @@ func toIPPortMember(op string, v any) (ipPortMember, error) {
 	}
 }
 
-// Match reports whether v is contained in the set.
-// v must be a netip.AddrPort value.
-func (s *IPPortSet) Match(v any) bool {
-	ap, ok := v.(netip.AddrPort)
-	if !ok {
-		return false
-	}
-	return s.MatchIPPort(ap)
-}
-
-// MatchIPPort reports whether ap is contained in the set. Unlike Match, it
-// takes a concrete netip.AddrPort rather than any, letting callers on the
-// packet-matching hot path avoid interface-boxing it.
-func (s *IPPortSet) MatchIPPort(ap netip.AddrPort) bool {
+// Match reports whether ap is contained in the set.
+func (s *IPPortSet) Match(ap netip.AddrPort) bool {
 	if s.Exists(ap) {
 		return true
 	}
 	ip := ap.Addr()
 	p := ap.Port()
 	for _, member := range s.members {
-		if !member.net.Contains(ip) {
-			continue
+		if member.net.Contains(ip) && member.ports.contains(p) {
+			return true
 		}
-		if p < member.start || p > member.end {
-			continue
-		}
-		return true
 	}
 	return false
 }
 
 // MatchEndpoint implements EndpointSet by matching against ap.
 func (s *IPPortSet) MatchEndpoint(ap netip.AddrPort, _ string) bool {
-	return s.MatchIPPort(ap)
-}
-
-func (s *IPPortSet) Type() Type {
-	return TypeIPPort
+	return s.Match(ap)
 }
 
 // String returns a human-readable representation of the IPPortSet.
 func (s *IPPortSet) String() string {
 	memberStrings := make([]string, 0, len(s.items)+len(s.members))
 	for ap := range s.items {
-		addr := ap.Addr()
-		m := ipPortMember{
-			net:   netip.PrefixFrom(addr, addr.BitLen()),
-			start: ap.Port(),
-			end:   ap.Port(),
-		}
-		memberStrings = append(memberStrings, m.String())
+		memberStrings = append(memberStrings, exactIPPortMember(ap).String())
 	}
 	for _, member := range s.members {
 		memberStrings = append(memberStrings, member.String())
@@ -164,13 +134,7 @@ func (s *IPPortSet) String() string {
 func parseIPPortMember(v string) (ipPortMember, error) {
 	if !strings.Contains(v, ",") {
 		if ap, err := netip.ParseAddrPort(v); err == nil {
-			addr := ap.Addr()
-			p := ap.Port()
-			return ipPortMember{
-				net:   netip.PrefixFrom(addr, addr.BitLen()),
-				start: p,
-				end:   p,
-			}, nil
+			return exactIPPortMember(ap), nil
 		}
 	}
 	parts := strings.Split(v, ",")
@@ -188,14 +152,12 @@ func parseIPPortMember(v string) (ipPortMember, error) {
 	if err != nil {
 		return ipPortMember{}, fmt.Errorf("invalid port in %q: %w", v, err)
 	}
-	start := parsedPort.Number
 	end := parsedPort.Number
 	if parsedPort.IsRange() {
 		end = parsedPort.End
 	}
 	return ipPortMember{
 		net:   ipnet,
-		start: start,
-		end:   end,
+		ports: portRange{parsedPort.Number, end},
 	}, nil
 }
