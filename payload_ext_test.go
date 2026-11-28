@@ -12,13 +12,6 @@ func TestPayloadRegexPolicy(t *testing.T) {
 	accept := mustParseAction(t, "accept")
 	tcp := mustParseProto(t, "tcp")
 
-	policy, err := firecore.NewTable("payload-policy", 1, firecore.Drop)
-	if err != nil {
-		t.Fatalf("NewTable unexpected error: %v", err)
-	}
-
-	entry := newChain(t, "entry")
-
 	allowAPIKey, err := firecore.NewRule(
 		firecore.WithName("allow-api-key"),
 		firecore.WithProto(tcp),
@@ -30,19 +23,20 @@ func TestPayloadRegexPolicy(t *testing.T) {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	if err := entry.AddRule(allowAPIKey); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-	if err := policy.AddChain(entry); err != nil {
-		t.Fatalf("AddChain unexpected error: %v", err)
-	}
-	if err := policy.SetEntryChain("entry"); err != nil {
-		t.Fatalf("SetEntryChain unexpected error: %v", err)
+	dropAll, err := firecore.NewRule(
+		firecore.WithName("drop-all"),
+		firecore.WithAction(firecore.Drop),
+	)
+	if err != nil {
+		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
 	engine := newEngine(t)
-	if err := engine.AddTable(policy); err != nil {
-		t.Fatalf("AddTable unexpected error: %v", err)
+	if err := engine.AddRule(allowAPIKey); err != nil {
+		t.Fatalf("AddRule(allowAPIKey) unexpected error: %v", err)
+	}
+	if err := engine.AddRule(dropAll); err != nil {
+		t.Fatalf("AddRule(dropAll) unexpected error: %v", err)
 	}
 
 	allowed := mustNewPacket(t,
@@ -82,18 +76,18 @@ func TestPayloadRegexPolicy(t *testing.T) {
 		t.Errorf("allowedResult.Trace[0].Name = %q; want allow-api-key", allowedResult.Trace[0].Name)
 	}
 
-	expectMatchResult(t, blockedResult, firecore.Drop, "table payload-policy default action")
+	expectMatchResult(t, blockedResult, firecore.Drop, "drop-all")
 	if len(blockedResult.Trace) != 2 {
 		t.Fatalf("len(blockedResult.Trace) = %d; want 2", len(blockedResult.Trace))
 	}
-	if blockedResult.Trace[1].Name != "table payload-policy default action" {
-		t.Errorf("blockedResult.Trace[1].Name = %q; want 'table payload-policy default action'", blockedResult.Trace[1].Name)
+	if blockedResult.Trace[1].Name != "drop-all" {
+		t.Errorf("blockedResult.Trace[1].Name = %q; want drop-all", blockedResult.Trace[1].Name)
 	}
 
 	if got := allowAPIKey.PacketCount(); got != 1 {
 		t.Errorf("allowAPIKey.PacketCount() = %d; want 1", got)
 	}
-	if got := policy.DefaultRule.PacketCount(); got != 1 {
-		t.Errorf("policy.DefaultRule.PacketCount() = %d; want 1", got)
+	if got := dropAll.PacketCount(); got != 1 {
+		t.Errorf("dropAll.PacketCount() = %d; want 1", got)
 	}
 }

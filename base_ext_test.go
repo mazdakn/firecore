@@ -81,15 +81,6 @@ func mustNewPacket(t testing.TB, opts ...packet.Option) *packet.Packet {
 	return pkt
 }
 
-func newChain(t testing.TB, name string) *firecore.Chain {
-	t.Helper()
-	c, err := firecore.NewChain(name)
-	if err != nil {
-		t.Fatalf("NewChain: %v", err)
-	}
-	return c
-}
-
 func newEngine(t testing.TB, opts ...firecore.Option) *firecore.Engine {
 	t.Helper()
 	e, err := firecore.New(opts...)
@@ -101,6 +92,7 @@ func newEngine(t testing.TB, opts ...firecore.Option) *firecore.Engine {
 
 func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 	accept := mustParseAction(t, "accept")
+	drop := mustParseAction(t, "drop")
 	tcp := mustParseProto(t, "tcp")
 	udp := mustParseProto(t, "udp")
 	stateEstablished := mustParseConnState(t, "established")
@@ -119,14 +111,6 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 	dnsTargets := set.NewIPPortSet()
 	mustAddToSet(t, dnsTargets, "8.8.8.8,53")
 
-	t1, err := firecore.NewTable("policy", 10, firecore.Drop)
-	if err != nil {
-		t.Fatalf("NewTable unexpected error: %v", err)
-	}
-
-	entry := newChain(t, "entry")
-	admin := newChain(t, "admin")
-
 	allowEstablished, err := firecore.NewRule(
 		firecore.WithName("allow-established"),
 		firecore.WithConnState(stateEstablished),
@@ -137,12 +121,13 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	jumpAdmin, err := firecore.NewRule(
-		firecore.WithName("jump-admin"),
+	allowAdminWeb, err := firecore.NewRule(
+		firecore.WithName("allow-admin-web"),
 		firecore.WithSrcSet(adminSources),
 		firecore.WithSrcSet(mgmtIfaces),
+		firecore.WithDstSet(webPorts),
 		firecore.WithProto(tcp),
-		firecore.WithJump("admin"),
+		firecore.WithAction(accept),
 	)
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
@@ -158,42 +143,19 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	allowAdminWeb, err := firecore.NewRule(
-		firecore.WithName("allow-admin-web"),
-		firecore.WithDstSet(webPorts),
-		firecore.WithProto(tcp),
-		firecore.WithAction(accept),
+	dropAll, err := firecore.NewRule(
+		firecore.WithName("drop-all"),
+		firecore.WithAction(drop),
 	)
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	if err := entry.AddRule(allowEstablished); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-	if err := entry.AddRule(jumpAdmin); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-	if err := entry.AddRule(allowDNS); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-	if err := admin.AddRule(allowAdminWeb); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-
-	if err := t1.AddChain(entry); err != nil {
-		t.Fatalf("AddChain unexpected error: %v", err)
-	}
-	if err := t1.AddChain(admin); err != nil {
-		t.Fatalf("AddChain unexpected error: %v", err)
-	}
-	if err := t1.SetEntryChain("entry"); err != nil {
-		t.Fatalf("SetEntryChain unexpected error: %v", err)
-	}
-
 	engine := newEngine(t, firecore.WithConntrack())
-	if err := engine.AddTable(t1); err != nil {
-		t.Fatalf("AddTable unexpected error: %v", err)
+	for _, r := range []*firecore.Rule{allowEstablished, allowAdminWeb, allowDNS, dropAll} {
+		if err := engine.AddRule(r); err != nil {
+			t.Fatalf("AddRule(%s) unexpected error: %v", r.Name, err)
+		}
 	}
 
 	request := mustNewPacket(t,
@@ -253,17 +215,14 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 		t.Errorf("requestResult.ConnState = %v; want %v", requestResult.ConnState, conntrack.StateNew)
 	}
 	expectMatchResult(t, requestResult, accept, "allow-admin-web")
-	if len(requestResult.Trace) != 3 {
-		t.Fatalf("len(requestResult.Trace) = %d; want 3", len(requestResult.Trace))
+	if len(requestResult.Trace) != 2 {
+		t.Fatalf("len(requestResult.Trace) = %d; want 2", len(requestResult.Trace))
 	}
 	if requestResult.Trace[0].Name != "allow-established" {
 		t.Errorf("requestResult.Trace[0].Name = %q; want allow-established", requestResult.Trace[0].Name)
 	}
-	if requestResult.Trace[1].Name != "jump-admin" {
-		t.Errorf("requestResult.Trace[1].Name = %q; want jump-admin", requestResult.Trace[1].Name)
-	}
-	if requestResult.Trace[2].Name != "allow-admin-web" {
-		t.Errorf("requestResult.Trace[2].Name = %q; want allow-admin-web", requestResult.Trace[2].Name)
+	if requestResult.Trace[1].Name != "allow-admin-web" {
+		t.Errorf("requestResult.Trace[1].Name = %q; want allow-admin-web", requestResult.Trace[1].Name)
 	}
 
 	if replyResult.ConnState == nil || *replyResult.ConnState != stateEstablished {
@@ -288,17 +247,14 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 		t.Errorf("dnsQueryResult.Trace[2].Name = %q; want allow-public-dns", dnsQueryResult.Trace[2].Name)
 	}
 
-	expectMatchResult(t, outsiderResult, firecore.Drop, "table policy default action")
+	expectMatchResult(t, outsiderResult, drop, "drop-all")
 	if len(outsiderResult.Trace) != 4 {
 		t.Fatalf("len(outsiderResult.Trace) = %d; want 4", len(outsiderResult.Trace))
 	}
-	if outsiderResult.Trace[3].Name != "table policy default action" {
-		t.Errorf("outsiderResult.Trace[3].Name = %q; want 'table policy default action'", outsiderResult.Trace[3].Name)
+	if outsiderResult.Trace[3].Name != "drop-all" {
+		t.Errorf("outsiderResult.Trace[3].Name = %q; want drop-all", outsiderResult.Trace[3].Name)
 	}
 
-	if got := jumpAdmin.PacketCount(); got != 1 {
-		t.Errorf("jumpAdmin.PacketCount() = %d; want 1", got)
-	}
 	if got := allowAdminWeb.PacketCount(); got != 1 {
 		t.Errorf("allowAdminWeb.PacketCount() = %d; want 1", got)
 	}
@@ -308,83 +264,36 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 	if got := allowDNS.PacketCount(); got != 1 {
 		t.Errorf("allowDNS.PacketCount() = %d; want 1", got)
 	}
-	if got := t1.DefaultRule.PacketCount(); got != 1 {
-		t.Errorf("t1.DefaultRule.PacketCount() = %d; want 1", got)
+	if got := dropAll.PacketCount(); got != 1 {
+		t.Errorf("dropAll.PacketCount() = %d; want 1", got)
 	}
 }
 
-func TestPassReturnAndOrderedTables(t *testing.T) {
-	pass := mustParseAction(t, "pass")
+func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 	accept := mustParseAction(t, "accept")
+	drop := mustParseAction(t, "drop")
 	tcp := mustParseProto(t, "tcp")
 	appPort := mustParsePort(t, "8080")
 
 	trustedSources := set.NewIPSet()
 	mustAddToSet(t, trustedSources, "192.0.2.0/24")
 
-	classify, err := firecore.NewTable("classify", 1, firecore.Drop)
-	if err != nil {
-		t.Fatalf("NewTable unexpected error: %v", err)
-	}
-
-	classifyEntry := newChain(t, "entry")
-	classifyReview := newChain(t, "review")
-
-	jumpReview, err := firecore.NewRule(
-		firecore.WithName("jump-review"),
-		firecore.WithJump("review"),
-	)
-	if err != nil {
-		t.Fatalf("NewRule unexpected error: %v", err)
-	}
-
-	returnToEntry, err := firecore.NewRule(
-		firecore.WithName("return-to-entry"),
-		firecore.WithAction(firecore.Return),
-	)
-	if err != nil {
-		t.Fatalf("NewRule unexpected error: %v", err)
-	}
-
-	passTrusted, err := firecore.NewRule(
-		firecore.WithName("pass-trusted-app"),
-		firecore.WithSrcSet(trustedSources),
+	// Add higher-order drop rule before lower-order accept rule to verify
+	// Engine.AddRule sorts rules by ascending Order.
+	dropApp, err := firecore.NewRule(
+		firecore.WithName("drop-app"),
+		firecore.WithOrder(20),
 		firecore.WithDstPort(appPort.Resolve()),
 		firecore.WithProto(tcp),
-		firecore.WithAction(pass),
+		firecore.WithAction(drop),
 	)
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
-
-	if err := classifyEntry.AddRule(jumpReview); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-	if err := classifyEntry.AddRule(passTrusted); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-	if err := classifyReview.AddRule(returnToEntry); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-	if err := classify.AddChain(classifyEntry); err != nil {
-		t.Fatalf("AddChain unexpected error: %v", err)
-	}
-	if err := classify.AddChain(classifyReview); err != nil {
-		t.Fatalf("AddChain unexpected error: %v", err)
-	}
-	if err := classify.SetEntryChain("entry"); err != nil {
-		t.Fatalf("SetEntryChain unexpected error: %v", err)
-	}
-
-	policy, err := firecore.NewTable("policy", 2, firecore.Drop)
-	if err != nil {
-		t.Fatalf("NewTable unexpected error: %v", err)
-	}
-
-	policyEntry := newChain(t, "entry")
 
 	allowTrustedApp, err := firecore.NewRule(
 		firecore.WithName("allow-trusted-app"),
+		firecore.WithOrder(10),
 		firecore.WithSrcSet(trustedSources),
 		firecore.WithDstPort(appPort.Resolve()),
 		firecore.WithProto(tcp),
@@ -394,70 +303,53 @@ func TestPassReturnAndOrderedTables(t *testing.T) {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	if err := policyEntry.AddRule(allowTrustedApp); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-	if err := policy.AddChain(policyEntry); err != nil {
-		t.Fatalf("AddChain unexpected error: %v", err)
-	}
-	if err := policy.SetEntryChain("entry"); err != nil {
-		t.Fatalf("SetEntryChain unexpected error: %v", err)
-	}
-
 	engine := newEngine(t)
-	if err := engine.AddTable(classify); err != nil {
-		t.Fatalf("AddTable unexpected error: %v", err)
+	if err := engine.AddRule(dropApp); err != nil {
+		t.Fatalf("AddRule(dropApp) unexpected error: %v", err)
 	}
-	if err := engine.AddTable(policy); err != nil {
-		t.Fatalf("AddTable unexpected error: %v", err)
+	if err := engine.AddRule(allowTrustedApp); err != nil {
+		t.Fatalf("AddRule(allowTrustedApp) unexpected error: %v", err)
 	}
 
-	pkt := mustNewPacket(t,
+	trustedPkt := mustNewPacket(t,
 		packet.WithSrcAddr("192.0.2.25"),
 		packet.WithDstAddr("198.51.100.10"),
 		packet.WithProto(tcp),
 		packet.WithSrcPort(45000),
 		packet.WithDstPort(appPort.Resolve()),
 	)
+	unmatchedPkt := mustNewPacket(t,
+		packet.WithSrcAddr("198.51.100.5"),
+		packet.WithDstAddr("198.51.100.10"),
+		packet.WithProto(tcp),
+		packet.WithSrcPort(45001),
+		packet.WithDstPort(9090),
+	)
 
-	result, err := engine.Evaluate(pkt)
-
+	trustedResult, err := engine.Evaluate(trustedPkt)
 	if err != nil {
-		t.Fatalf("engine.Evaluate unexpected error: %v", err)
+		t.Fatalf("Evaluate(trustedPkt) unexpected error: %v", err)
 	}
-	expectMatchResult(t, result, accept, "allow-trusted-app")
-	if len(result.Trace) != 4 {
-		t.Fatalf("len(result.Trace) = %d; want 4", len(result.Trace))
-	}
-	if result.Trace[0].Name != "jump-review" {
-		t.Errorf("result.Trace[0].Name = %q; want jump-review", result.Trace[0].Name)
-	}
-	if result.Trace[1].Name != "return-to-entry" {
-		t.Errorf("result.Trace[1].Name = %q; want return-to-entry", result.Trace[1].Name)
-	}
-	if result.Trace[2].Name != "pass-trusted-app" {
-		t.Errorf("result.Trace[2].Name = %q; want pass-trusted-app", result.Trace[2].Name)
-	}
-	if result.Trace[3].Name != "allow-trusted-app" {
-		t.Errorf("result.Trace[3].Name = %q; want allow-trusted-app", result.Trace[3].Name)
+	expectMatchResult(t, trustedResult, accept, "allow-trusted-app")
+	if len(trustedResult.Trace) != 1 {
+		t.Fatalf("len(trustedResult.Trace) = %d; want 1", len(trustedResult.Trace))
 	}
 
-	if got := jumpReview.PacketCount(); got != 1 {
-		t.Errorf("jumpReview.PacketCount() = %d; want 1", got)
+	unmatchedResult, err := engine.Evaluate(unmatchedPkt)
+	if err != nil {
+		t.Fatalf("Evaluate(unmatchedPkt) unexpected error: %v", err)
 	}
-	if got := returnToEntry.PacketCount(); got != 1 {
-		t.Errorf("returnToEntry.PacketCount() = %d; want 1", got)
+	if unmatchedResult.Verdict != firecore.Undecided {
+		t.Errorf("unmatchedResult.Verdict = %v; want %v", unmatchedResult.Verdict, firecore.Undecided)
 	}
-	if got := passTrusted.PacketCount(); got != 1 {
-		t.Errorf("passTrusted.PacketCount() = %d; want 1", got)
+	if len(unmatchedResult.Trace) != 2 {
+		t.Fatalf("len(unmatchedResult.Trace) = %d; want 2", len(unmatchedResult.Trace))
 	}
+
 	if got := allowTrustedApp.PacketCount(); got != 1 {
 		t.Errorf("allowTrustedApp.PacketCount() = %d; want 1", got)
 	}
-	if got := classify.DefaultRule.PacketCount(); got != 0 {
-		t.Errorf("classify.DefaultRule.PacketCount() = %d; want 0", got)
-	}
-	if got := policy.DefaultRule.PacketCount(); got != 0 {
-		t.Errorf("policy.DefaultRule.PacketCount() = %d; want 0", got)
+	if got := dropApp.PacketCount(); got != 0 {
+		t.Errorf("dropApp.PacketCount() = %d; want 0", got)
 	}
 }

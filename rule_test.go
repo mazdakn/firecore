@@ -276,9 +276,6 @@ func TestActionString(t *testing.T) {
 		{Undecided, "Undecided"},
 		{Accept, "Accept"},
 		{Drop, "Drop"},
-		{Pass, "Pass"},
-		{Jump, "Jump"},
-		{Return, "Return"},
 		{Action(999), "Undefined(999)"},
 	}
 
@@ -300,9 +297,6 @@ func TestActionValidate(t *testing.T) {
 		{"Undecided is invalid as rule action", Undecided, true},
 		{"Accept is valid", Accept, false},
 		{"Drop is valid", Drop, false},
-		{"Pass is valid", Pass, false},
-		{"Jump is valid", Jump, false},
-		{"Return is valid", Return, false},
 		{"Undefined action is invalid", Action(999), true},
 		{"Another undefined action is invalid", Action(-1), true},
 	}
@@ -408,9 +402,9 @@ func TestParseAction(t *testing.T) {
 		{"drop", Drop, false},
 		{"Drop", Drop, false},
 		{"DROP", Drop, false},
-		{"pass", Pass, false},
-		{"Pass", Pass, false},
-		{"PASS", Pass, false},
+		{"pass", Undecided, true},
+		{"jump", Undecided, true},
+		{"return", Undecided, true},
 		{"invalid", Undecided, true},
 		{"", Undecided, true},
 		{"deny", Undecided, true},

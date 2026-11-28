@@ -1,7 +1,7 @@
 firecore
 ========
 
-firecore is a reusable Go library for firewall-style packet filtering. It models evaluation the way nftables/iptables do: ordered **tables** containing named **chains** of **rules**, with `accept`/`drop`/`pass`/`jump`/`return` control flow, connection-state tracking for new vs. established flows, per-rule packet counters, and a full trace of every rule a packet touched.
+firecore is a reusable Go library for firewall-style packet filtering. It evaluates packets against an ordered list of **rules** with `accept`/`drop` actions, connection-state tracking for new vs. established flows, per-rule packet and byte counters, and a full trace of every rule a packet touched.
 
 ## Install
 
@@ -25,12 +25,6 @@ import (
 )
 
 func main() {
-	// A table's default rule fires when nothing in its entry chain decides.
-	policy, err := firecore.NewTable("policy", 0, firecore.Drop)
-	if err != nil {
-		panic(err)
-	}
-
 	allowHTTP, err := firecore.NewRule(
 		firecore.WithName("allow-http"),
 		firecore.WithProto(proto.TCP),
@@ -41,22 +35,11 @@ func main() {
 		panic(err)
 	}
 
-	entry, err := firecore.NewChain("entry")
-	if err != nil {
-		panic(err)
-	}
-	if err := entry.AddRule(allowHTTP); err != nil {
-		panic(err)
-	}
-	if err := policy.AddChain(entry); err != nil {
-		panic(err)
-	}
-
 	engine, err := firecore.New()
 	if err != nil {
 		panic(err)
 	}
-	if err := engine.AddTable(policy); err != nil {
+	if err := engine.AddRule(allowHTTP); err != nil {
 		panic(err)
 	}
 
@@ -84,7 +67,7 @@ func main() {
 
 | Package | Purpose |
 |---|---|
-| `firecore` (root) | `Engine`, `Table`, `Chain`, `Result`, `Rule`, `Action`, and the `With*` functional options used to build tables and match packets |
+| `firecore` (root) | `Engine`, `Result`, `Rule`, `Action`, and the `With*` functional options used to build rules and match packets |
 | `packet` | `Packet` — the metadata a rule matches against |
 | `proto` | IP protocol numbers/names (tcp, udp, icmp, ...) |
 | `port` | Port numbers, well-known names, and ranges |
@@ -97,9 +80,8 @@ func main() {
 make test
 ```
 
-Runs `go vet`, `golangci-lint`, and `go test -race -cover` across all packages. Root-level tests are split between `package firecore` (internal, e.g. `firecore_test.go`, `table_test.go`) and `package firecore_test` (external, black-box tests named `*_ext_test.go`).
+Runs `go vet`, `golangci-lint`, and `go test -race -cover` across all packages. Root-level tests are split between `package firecore` (internal, e.g. `firecore_test.go`, `rule_test.go`) and `package firecore_test` (external, black-box tests named `*_ext_test.go`).
 
 ## License
 
 `firecore` is released under the [Apache 2.0 License](LICENSE).
-

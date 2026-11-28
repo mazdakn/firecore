@@ -2,6 +2,8 @@ package firecore
 
 import (
 	"fmt"
+	"slices"
+	"sort"
 
 	"github.com/mazdakn/firecore/conntrack"
 	"github.com/mazdakn/firecore/packet"
@@ -9,7 +11,7 @@ import (
 
 // Result is the outcome of evaluating a packet with Engine.Evaluate.
 type Result struct {
-	// Verdict is the final decision (Accept or Drop), or Undecided if no table
+	// Verdict is the final decision (Accept or Drop), or Undecided if no rule
 	// reached a terminal verdict.
 	Verdict Action
 	// Trace lists every rule inspected during evaluation, in the order
@@ -30,7 +32,7 @@ func WithConntrack() Option {
 }
 
 type Engine struct {
-	Tables []*Table
+	Rules []*Rule
 
 	tracker *conntrack.Tracker
 }
@@ -48,12 +50,25 @@ func New(opts ...Option) (*Engine, error) {
 	return engine, nil
 }
 
-func (e *Engine) AddTable(t *Table) error {
-	if t == nil {
-		return fmt.Errorf("table must not be nil")
+// AddRule inserts r into the engine, maintaining ascending order by Rule.Order.
+// Unnamed rules (Rule.Name == "") are anonymous and may repeat; a non-empty
+// name must be unique within the engine.
+func (e *Engine) AddRule(r *Rule) error {
+	if r == nil {
+		return fmt.Errorf("rule must not be nil")
 	}
-	e.Tables = append(e.Tables, t)
-	SortTables(e.Tables)
+	if r.Name != "" {
+		for _, existing := range e.Rules {
+			if existing.Name == r.Name {
+				return fmt.Errorf("rule %q already exists", r.Name)
+			}
+		}
+	}
+
+	i := sort.Search(len(e.Rules), func(i int) bool {
+		return e.Rules[i].Order > r.Order
+	})
+	e.Rules = slices.Insert(e.Rules, i, r)
 	return nil
 }
 
@@ -72,12 +87,10 @@ func (e *Engine) Evaluate(pkt *packet.Packet) (*Result, error) {
 		state = lookedUp
 		result.ConnState = &state
 	}
-	for _, t := range e.Tables {
-		verdict, err := t.match(pkt, state, result)
-		if err != nil {
-			return nil, fmt.Errorf("evaluate in table %q: %w", t.Name, err)
-		}
-		if verdict.IsTerminal() {
+	for _, r := range e.Rules {
+		result.Trace = append(result.Trace, r)
+		if r.match(pkt, state) && r.Action.IsTerminal() {
+			result.Verdict = r.Action
 			break
 		}
 	}

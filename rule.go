@@ -22,9 +22,6 @@ const (
 	Undecided Action = iota
 	Accept
 	Drop
-	Pass
-	Jump
-	Return
 )
 
 // String returns the action's name, or "Undefined(n)" for an invalid value.
@@ -36,12 +33,6 @@ func (a Action) String() string {
 		return "Accept"
 	case Drop:
 		return "Drop"
-	case Pass:
-		return "Pass"
-	case Jump:
-		return "Jump"
-	case Return:
-		return "Return"
 	default:
 		return fmt.Sprintf("Undefined(%d)", a)
 	}
@@ -53,7 +44,7 @@ func (a Action) IsTerminal() bool {
 
 func (a Action) Validate() error {
 	switch a {
-	case Accept, Drop, Pass, Jump, Return:
+	case Accept, Drop:
 		return nil
 	default:
 		return fmt.Errorf("undefined action %v", a)
@@ -67,12 +58,6 @@ func ParseAction(s string) (Action, error) {
 		return Accept, nil
 	case "drop":
 		return Drop, nil
-	case "pass":
-		return Pass, nil
-	case "jump":
-		return Jump, nil
-	case "return":
-		return Return, nil
 	default:
 		return Undecided, fmt.Errorf("unknown action: %s", s)
 	}
@@ -149,17 +134,6 @@ func (r *Rule) endpoint(dst, negate bool) *endpointFilter {
 		*slot = &endpointFilter{}
 	}
 	return *slot
-}
-
-func WithJump(chainName string) RuleOption {
-	return func(r *Rule) error {
-		if chainName == "" {
-			return fmt.Errorf("jump target chain name must not be empty")
-		}
-		r.Action = Jump
-		r.JumpTarget = chainName
-		return nil
-	}
 }
 
 func WithAction(action Action) RuleOption {
@@ -347,10 +321,9 @@ func NewRule(opts ...RuleOption) (*Rule, error) {
 }
 
 type Rule struct {
-	Name       string
-	Order      uint64
-	Action     Action
-	JumpTarget string // name of the chain to jump to when Action == Jump
+	Name   string
+	Order  uint64
+	Action Action
 
 	protos        *set.ProtoSet
 	notProtos     *set.ProtoSet
