@@ -39,8 +39,8 @@ func TestWithName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			pkt := mustNewPacket(t, WithName(tt.pktName))
-			if pkt.Metadata.Name != tt.pktName {
-				t.Errorf("Metadata.Name = %q; want %q", pkt.Metadata.Name, tt.pktName)
+			if pkt.Name != tt.pktName {
+				t.Errorf("pkt.Name = %q; want %q", pkt.Name, tt.pktName)
 			}
 		})
 	}

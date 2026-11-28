@@ -356,16 +356,16 @@ func (r *Rule) match(pkt *packet.Packet, state conntrack.State) bool {
 	if r.notProtos != nil && r.notProtos.Match(pkt.Proto) {
 		return false
 	}
-	if !r.src.match(pkt.Src, pkt.Metadata.IngressIface, false) {
+	if !r.src.match(pkt.Src, pkt.IngressIface, false) {
 		return false
 	}
-	if !r.notSrc.match(pkt.Src, pkt.Metadata.IngressIface, true) {
+	if !r.notSrc.match(pkt.Src, pkt.IngressIface, true) {
 		return false
 	}
-	if !r.dst.match(pkt.Dst, pkt.Metadata.EgressIface, false) {
+	if !r.dst.match(pkt.Dst, pkt.EgressIface, false) {
 		return false
 	}
-	if !r.notDst.match(pkt.Dst, pkt.Metadata.EgressIface, true) {
+	if !r.notDst.match(pkt.Dst, pkt.EgressIface, true) {
 		return false
 	}
 	if len(r.connStates) > 0 && !slices.Contains(r.connStates, state) {

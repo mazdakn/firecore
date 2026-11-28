@@ -26,7 +26,7 @@ func toProto(op string, v any) (proto.Proto, error) {
 		if err != nil {
 			return 0, fmt.Errorf("invalid protocol %q: %w", val, err)
 		}
-		return *p, nil
+		return p, nil
 	default:
 		return 0, fmt.Errorf("%s: unsupported type %T", op, v)
 	}

@@ -18,8 +18,8 @@ type Result struct {
 	// evaluated, regardless of whether each one matched.
 	Trace []*Rule
 	// ConnState is the connection state the packet was classified as by
-	// the engine's conntrack tracker, or nil if conntrack is disabled.
-	ConnState *conntrack.State
+	// the engine's conntrack tracker, or empty ("") if conntrack is disabled.
+	ConnState conntrack.State
 }
 
 type Option func(*Engine) error
@@ -85,7 +85,7 @@ func (e *Engine) Evaluate(pkt *packet.Packet) (*Result, error) {
 			return nil, fmt.Errorf("evaluate: %w", err)
 		}
 		state = lookedUp
-		result.ConnState = &state
+		result.ConnState = state
 	}
 	for _, r := range e.Rules {
 		result.Trace = append(result.Trace, r)

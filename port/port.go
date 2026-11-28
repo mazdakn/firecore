@@ -45,34 +45,34 @@ var wellKnownPorts = map[string]uint16{
 // Parse parses a port from a string, accepting well-known service names (e.g.
 // "http"), numeric values in the range 0–65535, or port ranges in the form
 // "start-end" (e.g. "1024-65535").
-func Parse(s string) (*Port, error) {
+func Parse(s string) (Port, error) {
 	// Check for range syntax: "start-end".
 	if idx := strings.Index(s, "-"); idx > 0 {
 		startStr := s[:idx]
 		endStr := s[idx+1:]
 		start, err := strconv.ParseUint(startStr, 10, 16)
 		if err != nil {
-			return nil, fmt.Errorf("invalid port range start %q in %q", startStr, s)
+			return Port{}, fmt.Errorf("invalid port range start %q in %q", startStr, s)
 		}
 		end, err := strconv.ParseUint(endStr, 10, 16)
 		if err != nil {
-			return nil, fmt.Errorf("invalid port range end %q in %q", endStr, s)
+			return Port{}, fmt.Errorf("invalid port range end %q in %q", endStr, s)
 		}
 		if end < start {
-			return nil, fmt.Errorf("port range end %d must be >= start %d", end, start)
+			return Port{}, fmt.Errorf("port range end %d must be >= start %d", end, start)
 		}
-		return &Port{Number: uint16(start), End: uint16(end)}, nil
+		return Port{Number: uint16(start), End: uint16(end)}, nil
 	}
 
 	lower := strings.ToLower(s)
 	if n, ok := wellKnownPorts[lower]; ok {
-		return &Port{Number: n, Name: lower}, nil
+		return Port{Number: n, Name: lower}, nil
 	}
 	n, err := strconv.ParseUint(s, 10, 16)
 	if err != nil {
-		return nil, fmt.Errorf("unknown port: %s", s)
+		return Port{}, fmt.Errorf("unknown port: %s", s)
 	}
-	return &Port{Number: uint16(n)}, nil
+	return Port{Number: uint16(n)}, nil
 }
 
 // Resolve returns the port number. When the Port was created with a name,

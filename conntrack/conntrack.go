@@ -40,12 +40,12 @@ type key struct {
 
 type Tracker struct {
 	mu      sync.RWMutex
-	entries map[key]State
+	entries map[key]struct{}
 }
 
 func NewTracker() *Tracker {
 	return &Tracker{
-		entries: map[key]State{},
+		entries: make(map[key]struct{}),
 	}
 }
 
@@ -55,10 +55,10 @@ func (t *Tracker) Lookup(pkt *packet.Packet) (State, error) {
 	}
 	k := keyFromPacket(pkt)
 	t.mu.RLock()
-	state, ok := t.entries[k]
+	_, ok := t.entries[k]
 	t.mu.RUnlock()
 	if ok {
-		return state, nil
+		return StateEstablished, nil
 	}
 	return StateNew, nil
 }
@@ -70,8 +70,8 @@ func (t *Tracker) CommitAccepted(pkt *packet.Packet) error {
 	forward := keyFromPacket(pkt)
 	reverse := reverseKeyFromPacket(pkt)
 	t.mu.Lock()
-	t.entries[forward] = StateEstablished
-	t.entries[reverse] = StateEstablished
+	t.entries[forward] = struct{}{}
+	t.entries[reverse] = struct{}{}
 	t.mu.Unlock()
 	return nil
 }

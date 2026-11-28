@@ -31,24 +31,20 @@ func (p Proto) String() string {
 }
 
 // Parse parses a protocol from a string, accepting names ("tcp", "udp", "icmp")
-// or numeric values in the range 0–255. It returns nil on failure.
-func Parse(s string) (*Proto, error) {
+// or numeric values in the range 0–255.
+func Parse(s string) (Proto, error) {
 	switch strings.ToLower(s) {
 	case "tcp":
-		p := TCP
-		return &p, nil
+		return TCP, nil
 	case "udp":
-		p := UDP
-		return &p, nil
+		return UDP, nil
 	case "icmp":
-		p := ICMP
-		return &p, nil
+		return ICMP, nil
 	default:
 		n, err := strconv.ParseUint(s, 10, 8)
 		if err != nil {
-			return nil, fmt.Errorf("unknown protocol: %s", s)
+			return 0, fmt.Errorf("unknown protocol: %s", s)
 		}
-		p := Proto(n)
-		return &p, nil
+		return Proto(n), nil
 	}
 }

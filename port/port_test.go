@@ -110,33 +110,33 @@ func TestPortIsRange(t *testing.T) {
 func TestPortParse(t *testing.T) {
 	tests := []struct {
 		input     string
-		expected  *Port
+		expected  Port
 		shouldErr bool
 	}{
-		{"http", &Port{Number: 80, Name: "http"}, false},
-		{"HTTP", &Port{Number: 80, Name: "http"}, false},
-		{"https", &Port{Number: 443, Name: "https"}, false},
-		{"ssh", &Port{Number: 22, Name: "ssh"}, false},
-		{"dns", &Port{Number: 53, Name: "dns"}, false},
-		{"ftp", &Port{Number: 21, Name: "ftp"}, false},
-		{"smtp", &Port{Number: 25, Name: "smtp"}, false},
-		{"80", &Port{Number: 80}, false},
-		{"443", &Port{Number: 443}, false},
-		{"0", &Port{Number: 0}, false},
-		{"65535", &Port{Number: 65535}, false},
+		{"http", Port{Number: 80, Name: "http"}, false},
+		{"HTTP", Port{Number: 80, Name: "http"}, false},
+		{"https", Port{Number: 443, Name: "https"}, false},
+		{"ssh", Port{Number: 22, Name: "ssh"}, false},
+		{"dns", Port{Number: 53, Name: "dns"}, false},
+		{"ftp", Port{Number: 21, Name: "ftp"}, false},
+		{"smtp", Port{Number: 25, Name: "smtp"}, false},
+		{"80", Port{Number: 80}, false},
+		{"443", Port{Number: 443}, false},
+		{"0", Port{Number: 0}, false},
+		{"65535", Port{Number: 65535}, false},
 		// Port ranges.
-		{"1024-65535", &Port{Number: 1024, End: 65535}, false},
-		{"0-1023", &Port{Number: 0, End: 1023}, false},
-		{"80-443", &Port{Number: 80, End: 443}, false},
-		{"8080-8090", &Port{Number: 8080, End: 8090}, false},
+		{"1024-65535", Port{Number: 1024, End: 65535}, false},
+		{"0-1023", Port{Number: 0, End: 1023}, false},
+		{"80-443", Port{Number: 80, End: 443}, false},
+		{"8080-8090", Port{Number: 8080, End: 8090}, false},
 		// Error cases.
-		{"65536", nil, true},
-		{"invalid", nil, true},
-		{"-1", nil, true},
-		{"443-80", nil, true},   // end < start
-		{"abc-443", nil, true},  // invalid start
-		{"80-xyz", nil, true},   // invalid end
-		{"80-65536", nil, true}, // end out of range
+		{"65536", Port{}, true},
+		{"invalid", Port{}, true},
+		{"-1", Port{}, true},
+		{"443-80", Port{}, true},   // end < start
+		{"abc-443", Port{}, true},  // invalid start
+		{"80-xyz", Port{}, true},   // invalid end
+		{"80-65536", Port{}, true}, // end out of range
 	}
 
 	for _, tt := range tests {
@@ -146,18 +146,15 @@ func TestPortParse(t *testing.T) {
 				if err == nil {
 					t.Fatalf("Parse(%q) expected error, got nil", tt.input)
 				}
-				if p != nil {
-					t.Fatalf("Parse(%q) expected nil port, got %+v", tt.input, p)
+				if p != (Port{}) {
+					t.Fatalf("Parse(%q) expected zero port, got %+v", tt.input, p)
 				}
 			} else {
 				if err != nil {
 					t.Fatalf("Parse(%q) unexpected error: %v", tt.input, err)
 				}
-				if p == nil {
-					t.Fatalf("Parse(%q) expected non-nil port", tt.input)
-				}
-				if *p != *tt.expected {
-					t.Errorf("Parse(%q) = %+v; want %+v", tt.input, *p, *tt.expected)
+				if p != tt.expected {
+					t.Errorf("Parse(%q) = %+v; want %+v", tt.input, p, tt.expected)
 				}
 			}
 		})

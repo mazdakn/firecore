@@ -41,7 +41,7 @@ func mustParseProto(t *testing.T, raw string) proto.Proto {
 	if err != nil {
 		t.Fatalf("parse proto %q: %v", raw, err)
 	}
-	return *p
+	return p
 }
 
 func mustParseConnState(t *testing.T, raw string) conntrack.State {
@@ -61,7 +61,7 @@ func mustParsePort(t *testing.T, raw string) port.Port {
 	if err != nil {
 		t.Fatalf("parse port %q: %v", raw, err)
 	}
-	return *p
+	return p
 }
 
 func mustAddToSet(t *testing.T, s interface{ Add(any) error }, value any) {
@@ -211,7 +211,7 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 		t.Fatalf("Evaluate(outsider) unexpected error: %v", err)
 	}
 
-	if requestResult.ConnState == nil || *requestResult.ConnState != conntrack.StateNew {
+	if requestResult.ConnState != conntrack.StateNew {
 		t.Errorf("requestResult.ConnState = %v; want %v", requestResult.ConnState, conntrack.StateNew)
 	}
 	expectMatchResult(t, requestResult, accept, "allow-admin-web")
@@ -225,7 +225,7 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 		t.Errorf("requestResult.Trace[1].Name = %q; want allow-admin-web", requestResult.Trace[1].Name)
 	}
 
-	if replyResult.ConnState == nil || *replyResult.ConnState != stateEstablished {
+	if replyResult.ConnState != stateEstablished {
 		t.Errorf("replyResult.ConnState = %v; want %v", replyResult.ConnState, stateEstablished)
 	}
 	expectMatchResult(t, replyResult, accept, "allow-established")
@@ -236,7 +236,7 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 		t.Errorf("replyResult.Trace[0].Name = %q; want allow-established", replyResult.Trace[0].Name)
 	}
 
-	if dnsQueryResult.ConnState == nil || *dnsQueryResult.ConnState != conntrack.StateNew {
+	if dnsQueryResult.ConnState != conntrack.StateNew {
 		t.Errorf("dnsQueryResult.ConnState = %v; want %v", dnsQueryResult.ConnState, conntrack.StateNew)
 	}
 	expectMatchResult(t, dnsQueryResult, accept, "allow-public-dns")

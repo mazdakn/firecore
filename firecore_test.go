@@ -267,12 +267,12 @@ func TestEvaluateTracksEstablishedFlows(t *testing.T) {
 		t.Fatalf("Evaluate(reply) unexpected error: %v", err)
 	}
 
-	if requestResult.ConnState == nil || *requestResult.ConnState != conntrack.StateNew {
+	if requestResult.ConnState != conntrack.StateNew {
 		t.Errorf("requestResult.ConnState = %v; want %v", requestResult.ConnState, conntrack.StateNew)
 	}
 	expectMatchResult(t, requestResult, Accept, "allow-new-http")
 
-	if replyResult.ConnState == nil || *replyResult.ConnState != conntrack.StateEstablished {
+	if replyResult.ConnState != conntrack.StateEstablished {
 		t.Errorf("replyResult.ConnState = %v; want %v", replyResult.ConnState, conntrack.StateEstablished)
 	}
 	expectMatchResult(t, replyResult, Accept, "allow-established")
@@ -324,13 +324,13 @@ func TestEvaluateWithoutConntrackDisablesStatefulMatching(t *testing.T) {
 		t.Fatalf("Evaluate(reply) unexpected error: %v", err)
 	}
 
-	if requestResult.ConnState != nil {
-		t.Errorf("requestResult.ConnState = %v; want nil", *requestResult.ConnState)
+	if requestResult.ConnState != "" {
+		t.Errorf("requestResult.ConnState = %q; want empty", requestResult.ConnState)
 	}
 	expectMatchResult(t, requestResult, Accept, "allow-new-http")
 
-	if replyResult.ConnState != nil {
-		t.Errorf("replyResult.ConnState = %v; want nil", *replyResult.ConnState)
+	if replyResult.ConnState != "" {
+		t.Errorf("replyResult.ConnState = %q; want empty", replyResult.ConnState)
 	}
 	if replyResult.Verdict != Undecided {
 		t.Errorf("replyResult.Verdict = %v; want %v", replyResult.Verdict, Undecided)

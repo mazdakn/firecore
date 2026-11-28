@@ -12,7 +12,7 @@ type Option func(*Packet) error
 
 func WithName(name string) Option {
 	return func(p *Packet) error {
-		p.Metadata.Name = name
+		p.Name = name
 		return nil
 	}
 }
@@ -84,14 +84,14 @@ func WithDstAddrPort(addrPort string) Option {
 
 func WithIngressIface(iface string) Option {
 	return func(p *Packet) error {
-		p.Metadata.IngressIface = iface
+		p.IngressIface = iface
 		return nil
 	}
 }
 
 func WithEgressIface(iface string) Option {
 	return func(p *Packet) error {
-		p.Metadata.EgressIface = iface
+		p.EgressIface = iface
 		return nil
 	}
 }
@@ -139,12 +139,14 @@ type Packet struct {
 	// only a partial slice of the packet's bytes.
 	Size uint32
 
-	Metadata Metadata
+	IngressIface string
+	EgressIface  string
+	Name         string
 }
 
 func (p *Packet) String() string {
-	if p.Metadata.Name != "" {
-		return p.Metadata.Name
+	if p.Name != "" {
+		return p.Name
 	}
 	return fmt.Sprintf("%s{%s:%d->%s:%d}", p.Proto, p.Src.Addr().String(), p.Src.Port(),
 		p.Dst.Addr().String(), p.Dst.Port())
