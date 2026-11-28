@@ -12,7 +12,7 @@ import (
 // Result is the outcome of evaluating a packet with Engine.Evaluate.
 type Result struct {
 	// Verdict is the final decision (Accept or Drop), or Undecided if no rule
-	// reached a terminal verdict.
+	// matched.
 	Verdict Action
 	// Trace lists every rule inspected during evaluation, in the order
 	// evaluated, regardless of whether each one matched.
@@ -89,7 +89,7 @@ func (e *Engine) Evaluate(pkt *packet.Packet) (*Result, error) {
 	}
 	for _, r := range e.Rules {
 		result.Trace = append(result.Trace, r)
-		if r.match(pkt, state) && r.Action.IsTerminal() {
+		if r.match(pkt, state) && (r.Action == Accept || r.Action == Drop) {
 			result.Verdict = r.Action
 			break
 		}

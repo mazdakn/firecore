@@ -38,10 +38,6 @@ func (a Action) String() string {
 	}
 }
 
-func (a Action) IsTerminal() bool {
-	return a == Accept || a == Drop
-}
-
 func (a Action) Validate() error {
 	switch a {
 	case Accept, Drop:
@@ -391,20 +387,12 @@ func (r *Rule) PacketCount() uint64 {
 	return r.packetCount.Load()
 }
 
-func (r *Rule) IncrementPacketCount() {
-	r.packetCount.Add(1)
-}
-
 func (r *Rule) ResetPacketCount() {
 	r.packetCount.Store(0)
 }
 
 func (r *Rule) ByteCount() uint64 {
 	return r.byteCount.Load()
-}
-
-func (r *Rule) AddByteCount(n uint64) {
-	r.byteCount.Add(n)
 }
 
 func (r *Rule) ResetByteCount() {
