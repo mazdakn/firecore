@@ -1,17 +1,17 @@
-package firecore_test
+package filter_test
 
 import (
 	"testing"
 
-	firecore "github.com/mazdakn/firecore"
 	"github.com/mazdakn/firecore/conntrack"
+	"github.com/mazdakn/firecore/filter"
 	"github.com/mazdakn/firecore/packet"
 	"github.com/mazdakn/firecore/port"
 	"github.com/mazdakn/firecore/proto"
 	"github.com/mazdakn/firecore/set"
 )
 
-func expectMatchResult(t *testing.T, result *firecore.Result, expectedVerdict firecore.Action, expectedRule string) {
+func expectMatchResult(t *testing.T, result *filter.Result, expectedVerdict filter.Action, expectedRule string) {
 	t.Helper()
 	if result.Verdict != expectedVerdict {
 		t.Errorf("expected verdict %v, got %v", expectedVerdict, result.Verdict)
@@ -24,10 +24,10 @@ func expectMatchResult(t *testing.T, result *firecore.Result, expectedVerdict fi
 	}
 }
 
-func mustParseAction(t *testing.T, raw string) firecore.Action {
+func mustParseAction(t *testing.T, raw string) filter.Action {
 	t.Helper()
 
-	action, err := firecore.ParseAction(raw)
+	action, err := filter.ParseAction(raw)
 	if err != nil {
 		t.Fatalf("parse action %q: %v", raw, err)
 	}
@@ -81,9 +81,9 @@ func mustNewPacket(t testing.TB, opts ...packet.Option) *packet.Packet {
 	return pkt
 }
 
-func newEngine(t testing.TB, opts ...firecore.Option) *firecore.Engine {
+func newEngine(t testing.TB, opts ...filter.Option) *filter.Engine {
 	t.Helper()
-	e, err := firecore.New(opts...)
+	e, err := filter.New(opts...)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -111,48 +111,48 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 	dnsTargets := set.NewIPPortSet()
 	mustAddToSet(t, dnsTargets.Add("8.8.8.8,53"))
 
-	allowEstablished, err := firecore.NewRule(
-		firecore.WithName("allow-established"),
-		firecore.WithConnState(stateEstablished),
-		firecore.WithProto(tcp),
-		firecore.WithAction(accept),
+	allowEstablished, err := filter.NewRule(
+		filter.WithName("allow-established"),
+		filter.WithConnState(stateEstablished),
+		filter.WithProto(tcp),
+		filter.WithAction(accept),
 	)
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	allowAdminWeb, err := firecore.NewRule(
-		firecore.WithName("allow-admin-web"),
-		firecore.WithSrcSet(adminSources),
-		firecore.WithSrcSet(mgmtIfaces),
-		firecore.WithDstSet(webPorts),
-		firecore.WithProto(tcp),
-		firecore.WithAction(accept),
+	allowAdminWeb, err := filter.NewRule(
+		filter.WithName("allow-admin-web"),
+		filter.WithSrcSet(adminSources),
+		filter.WithSrcSet(mgmtIfaces),
+		filter.WithDstSet(webPorts),
+		filter.WithProto(tcp),
+		filter.WithAction(accept),
 	)
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	allowDNS, err := firecore.NewRule(
-		firecore.WithName("allow-public-dns"),
-		firecore.WithDstSet(dnsTargets),
-		firecore.WithProto(udp),
-		firecore.WithAction(accept),
+	allowDNS, err := filter.NewRule(
+		filter.WithName("allow-public-dns"),
+		filter.WithDstSet(dnsTargets),
+		filter.WithProto(udp),
+		filter.WithAction(accept),
 	)
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	dropAll, err := firecore.NewRule(
-		firecore.WithName("drop-all"),
-		firecore.WithAction(drop),
+	dropAll, err := filter.NewRule(
+		filter.WithName("drop-all"),
+		filter.WithAction(drop),
 	)
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	engine := newEngine(t, firecore.WithConntrack())
-	for _, r := range []*firecore.Rule{allowEstablished, allowAdminWeb, allowDNS, dropAll} {
+	engine := newEngine(t, filter.WithConntrack())
+	for _, r := range []*filter.Rule{allowEstablished, allowAdminWeb, allowDNS, dropAll} {
 		if err := engine.AddRule(r); err != nil {
 			t.Fatalf("AddRule(%s) unexpected error: %v", r.Name, err)
 		}
@@ -280,24 +280,24 @@ func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 
 	// Add higher-order drop rule before lower-order accept rule to verify
 	// Engine.AddRule sorts rules by ascending Order.
-	dropApp, err := firecore.NewRule(
-		firecore.WithName("drop-app"),
-		firecore.WithOrder(20),
-		firecore.WithDstPort(appPort.Resolve()),
-		firecore.WithProto(tcp),
-		firecore.WithAction(drop),
+	dropApp, err := filter.NewRule(
+		filter.WithName("drop-app"),
+		filter.WithOrder(20),
+		filter.WithDstPort(appPort.Resolve()),
+		filter.WithProto(tcp),
+		filter.WithAction(drop),
 	)
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	allowTrustedApp, err := firecore.NewRule(
-		firecore.WithName("allow-trusted-app"),
-		firecore.WithOrder(10),
-		firecore.WithSrcSet(trustedSources),
-		firecore.WithDstPort(appPort.Resolve()),
-		firecore.WithProto(tcp),
-		firecore.WithAction(accept),
+	allowTrustedApp, err := filter.NewRule(
+		filter.WithName("allow-trusted-app"),
+		filter.WithOrder(10),
+		filter.WithSrcSet(trustedSources),
+		filter.WithDstPort(appPort.Resolve()),
+		filter.WithProto(tcp),
+		filter.WithAction(accept),
 	)
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
@@ -339,8 +339,8 @@ func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Evaluate(unmatchedPkt) unexpected error: %v", err)
 	}
-	if unmatchedResult.Verdict != firecore.Undecided {
-		t.Errorf("unmatchedResult.Verdict = %v; want %v", unmatchedResult.Verdict, firecore.Undecided)
+	if unmatchedResult.Verdict != filter.Undecided {
+		t.Errorf("unmatchedResult.Verdict = %v; want %v", unmatchedResult.Verdict, filter.Undecided)
 	}
 	if len(unmatchedResult.Trace) != 2 {
 		t.Fatalf("len(unmatchedResult.Trace) = %d; want 2", len(unmatchedResult.Trace))

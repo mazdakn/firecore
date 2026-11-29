@@ -1,9 +1,9 @@
-package firecore_test
+package filter_test
 
 import (
 	"testing"
 
-	firecore "github.com/mazdakn/firecore"
+	"github.com/mazdakn/firecore/filter"
 	"github.com/mazdakn/firecore/packet"
 	"github.com/mazdakn/firecore/proto"
 )
@@ -12,20 +12,20 @@ func TestPayloadRegexPolicy(t *testing.T) {
 	accept := mustParseAction(t, "accept")
 	tcp := mustParseProto(t, "tcp")
 
-	allowAPIKey, err := firecore.NewRule(
-		firecore.WithName("allow-api-key"),
-		firecore.WithProto(tcp),
-		firecore.WithDstPort(8443),
-		firecore.WithPayload(`(?i)api_key=[A-Za-z0-9_-]+`),
-		firecore.WithAction(accept),
+	allowAPIKey, err := filter.NewRule(
+		filter.WithName("allow-api-key"),
+		filter.WithProto(tcp),
+		filter.WithDstPort(8443),
+		filter.WithPayload(`(?i)api_key=[A-Za-z0-9_-]+`),
+		filter.WithAction(accept),
 	)
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	dropAll, err := firecore.NewRule(
-		firecore.WithName("drop-all"),
-		firecore.WithAction(firecore.Drop),
+	dropAll, err := filter.NewRule(
+		filter.WithName("drop-all"),
+		filter.WithAction(filter.Drop),
 	)
 	if err != nil {
 		t.Fatalf("NewRule unexpected error: %v", err)
@@ -76,7 +76,7 @@ func TestPayloadRegexPolicy(t *testing.T) {
 		t.Errorf("allowedResult.Trace[0].Name = %q; want allow-api-key", allowedResult.Trace[0].Name)
 	}
 
-	expectMatchResult(t, blockedResult, firecore.Drop, "drop-all")
+	expectMatchResult(t, blockedResult, filter.Drop, "drop-all")
 	if len(blockedResult.Trace) != 2 {
 		t.Fatalf("len(blockedResult.Trace) = %d; want 2", len(blockedResult.Trace))
 	}

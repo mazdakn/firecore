@@ -19,23 +19,23 @@ package main
 import (
 	"fmt"
 
-	firecore "github.com/mazdakn/firecore"
+	"github.com/mazdakn/firecore/filter"
 	"github.com/mazdakn/firecore/packet"
 	"github.com/mazdakn/firecore/proto"
 )
 
 func main() {
-	allowHTTP, err := firecore.NewRule(
-		firecore.WithName("allow-http"),
-		firecore.WithProto(proto.TCP),
-		firecore.WithDstPort(80),
-		firecore.WithAction(firecore.Accept),
+	allowHTTP, err := filter.NewRule(
+		filter.WithName("allow-http"),
+		filter.WithProto(proto.TCP),
+		filter.WithDstPort(80),
+		filter.WithAction(filter.Accept),
 	)
 	if err != nil {
 		panic(err)
 	}
 
-	engine, err := firecore.New()
+	engine, err := filter.New()
 	if err != nil {
 		panic(err)
 	}
@@ -67,7 +67,7 @@ func main() {
 
 | Package | Purpose |
 |---|---|
-| `firecore` (root) | `Engine`, `Result`, `Rule`, `Action`, and the `With*` functional options used to build rules and match packets |
+| `filter` | `Engine`, `Result`, `Rule`, `Action`, and the `With*` functional options used to build rules and match packets |
 | `packet` | `Packet` — the metadata a rule matches against |
 | `proto` | IP protocol numbers/names (tcp, udp, icmp, ...) |
 | `port` | Port numbers, well-known names, and ranges |
@@ -80,7 +80,7 @@ func main() {
 make test
 ```
 
-Runs `go vet`, `golangci-lint`, and `go test -race -cover` across all packages. Root-level tests are split between `package firecore` (internal, e.g. `firecore_test.go`, `rule_test.go`) and `package firecore_test` (external, black-box tests named `*_ext_test.go`).
+Runs `go vet`, `golangci-lint`, and `go test -race -cover` across all packages. Filter tests are split between `package filter` (internal, e.g. `filter/filter_test.go`, `filter/rule_test.go`) and `package filter_test` (external, black-box tests named `*_ext_test.go`).
 
 ## License
 
