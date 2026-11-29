@@ -97,14 +97,12 @@ func TestTrackerConcurrentAccess(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for range 10 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 100 {
 				_ = tracker.Lookup(pkt)
 				tracker.CommitAccepted(pkt)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -124,7 +122,6 @@ func BenchmarkTrackerLookup(b *testing.B) {
 	)
 	tracker.CommitAccepted(pkt)
 
-	b.ResetTimer()
 	b.ReportAllocs()
 	for b.Loop() {
 		_ = tracker.Lookup(pkt)

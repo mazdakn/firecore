@@ -132,17 +132,18 @@ func (s *IPPortSet) String() string {
 }
 
 func parseIPPortMember(v string) (ipPortMember, error) {
-	if !strings.Contains(v, ",") {
+	ipExpr, portExpr, ok := strings.Cut(v, ",")
+	if !ok {
 		if ap, err := netip.ParseAddrPort(v); err == nil {
 			return exactIPPortMember(ap), nil
 		}
-	}
-	parts := strings.Split(v, ",")
-	if len(parts) != 2 {
 		return ipPortMember{}, fmt.Errorf("invalid ipport member %q: expected format ip-or-cidr,port", v)
 	}
-	ipExpr := strings.TrimSpace(parts[0])
-	portExpr := strings.TrimSpace(parts[1])
+	if strings.Contains(portExpr, ",") {
+		return ipPortMember{}, fmt.Errorf("invalid ipport member %q: expected format ip-or-cidr,port", v)
+	}
+	ipExpr = strings.TrimSpace(ipExpr)
+	portExpr = strings.TrimSpace(portExpr)
 
 	ipnet, err := parseCIDROrIP(ipExpr)
 	if err != nil {

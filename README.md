@@ -9,7 +9,7 @@ firecore is a reusable Go library for firewall-style packet filtering. It provid
 go get github.com/mazdakn/firecore
 ```
 
-Requires Go 1.24+.
+Requires Go 1.27.4+.
 
 ## Quick start
 

@@ -432,14 +432,12 @@ func TestRulePacketCounterConcurrency(t *testing.T) {
 	expectedCount := uint64(numGoroutines * matchesPerGoroutine)
 
 	var wg sync.WaitGroup
-	wg.Add(numGoroutines)
-	for i := 0; i < numGoroutines; i++ {
-		go func() {
-			defer wg.Done()
-			for j := 0; j < matchesPerGoroutine; j++ {
+	for range numGoroutines {
+		wg.Go(func() {
+			for range matchesPerGoroutine {
 				rule.Match(pktMatch)
 			}
-		}()
+		})
 	}
 
 	// Wait for all goroutines to finish

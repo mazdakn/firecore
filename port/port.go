@@ -47,9 +47,7 @@ var wellKnownPorts = map[string]uint16{
 // "start-end" (e.g. "1024-65535").
 func Parse(s string) (Port, error) {
 	// Check for range syntax: "start-end".
-	if idx := strings.Index(s, "-"); idx > 0 {
-		startStr := s[:idx]
-		endStr := s[idx+1:]
+	if startStr, endStr, ok := strings.Cut(s, "-"); ok && startStr != "" {
 		start, err := strconv.ParseUint(startStr, 10, 16)
 		if err != nil {
 			return Port{}, fmt.Errorf("invalid port range start %q in %q", startStr, s)
