@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mazdakn/firecore/fabricate/pkg/hook"
+	"github.com/mazdakn/firecore/fabricate/pkg/lua"
 	"github.com/mazdakn/firecore/fabricate/pkg/socks5"
 	"github.com/mazdakn/firecore/fabricate/pkg/udp"
 )
@@ -25,6 +27,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	var h hook.Hook
+	if luaScript != nil && *luaScript != "" {
+		runner, err := lua.NewHookRunner(*luaScript)
+		if err != nil {
+			slog.Error("Failed to initialize lua script", "script", *luaScript, "err", err)
+			os.Exit(1)
+		}
+		defer runner.Close()
+		h = runner
+	}
+
 	defer shutdown()
 
 	ctx := context.Background()
@@ -32,13 +45,13 @@ func main() {
 
 	if localAddress != nil && *localAddress != "" {
 		wg.Go(func() {
-			socks5.Run(ctx, *localAddress, *luaScript)
+			socks5.Run(ctx, *localAddress, h)
 		})
 	}
 
 	if udpLocalAddress != nil && *udpLocalAddress != "" {
 		wg.Go(func() {
-			udp.Run(ctx, *udpLocalAddress, *udpRemoteAddress, *luaScript, *udpTimeout)
+			udp.Run(ctx, *udpLocalAddress, *udpRemoteAddress, h, *udpTimeout)
 		})
 	}
 

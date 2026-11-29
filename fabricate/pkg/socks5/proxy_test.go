@@ -8,7 +8,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/mazdakn/firecore/fabricate/pkg/hook"
 	luaHooks "github.com/mazdakn/firecore/fabricate/pkg/lua"
+	"github.com/mazdakn/firecore/filter"
+	"github.com/mazdakn/firecore/proto"
 	gosocks5 "github.com/things-go/go-socks5"
 	"github.com/things-go/go-socks5/statute"
 )
@@ -57,7 +60,7 @@ end
 	defer runner.Close()
 
 	var dst closeBuffer
-	if err := proxyWithPacketHook(&dst, bytes.NewBufferString("hello"), runner, luaHooks.ConnectContext{}, "client_to_remote"); err != nil {
+	if err := proxyWithPacketHook(&dst, bytes.NewBufferString("hello"), runner, hook.ConnectContext{}, hook.ClientToRemote); err != nil {
 		t.Fatalf("proxy with packet hook: %v", err)
 	}
 
@@ -66,6 +69,45 @@ end
 	}
 	if !dst.closed {
 		t.Fatalf("expected close write to be called")
+	}
+}
+
+func TestProxyWithFilterHook(t *testing.T) {
+	t.Parallel()
+
+	engine := filter.New()
+	dropRule, err := filter.NewRule(
+		filter.WithProto(proto.TCP),
+		filter.WithPayload("secret"),
+		filter.WithAction(filter.Drop),
+	)
+	if err != nil {
+		t.Fatalf("new rule: %v", err)
+	}
+	if err := engine.AddRule(dropRule); err != nil {
+		t.Fatalf("add rule: %v", err)
+	}
+
+	connCtx := hook.ConnectContext{
+		Protocol:    hook.ProtocolSOCKS5,
+		Source:      netip.MustParseAddrPort("10.0.0.1:50000"),
+		Destination: netip.MustParseAddrPort("198.51.100.2:443"),
+	}
+
+	var droppedDst closeBuffer
+	if err := proxyWithPacketHook(&droppedDst, bytes.NewBufferString("top-secret"), hook.NewFilterHook(engine), connCtx, hook.ClientToRemote); err != nil {
+		t.Fatalf("proxy dropped payload: %v", err)
+	}
+	if droppedDst.Len() != 0 {
+		t.Fatalf("expected payload to be dropped, got %q", droppedDst.String())
+	}
+
+	var allowedDst closeBuffer
+	if err := proxyWithPacketHook(&allowedDst, bytes.NewBufferString("public"), hook.NewFilterHook(engine), connCtx, hook.ClientToRemote); err != nil {
+		t.Fatalf("proxy allowed payload: %v", err)
+	}
+	if got := allowedDst.String(); got != "public" {
+		t.Fatalf("expected allowed payload %q, got %q", "public", got)
 	}
 }
 
@@ -88,20 +130,14 @@ func TestNewConnectContextWithIPDestinationAndAuth(t *testing.T) {
 
 	ctx := newConnectContext(request)
 
-	if ctx.Protocol != "socks5" {
-		t.Fatalf("expected protocol %q, got %q", "socks5", ctx.Protocol)
+	if ctx.Protocol != hook.ProtocolSOCKS5 {
+		t.Fatalf("expected protocol %q, got %q", hook.ProtocolSOCKS5, ctx.Protocol)
 	}
-	if ctx.SourceIP != "203.0.113.10" {
-		t.Fatalf("expected source IP %q, got %q", "203.0.113.10", ctx.SourceIP)
+	if ctx.Source != netip.MustParseAddrPort("203.0.113.10:54321") {
+		t.Fatalf("expected source %v, got %v", "203.0.113.10:54321", ctx.Source)
 	}
-	if ctx.SourcePort != 54321 {
-		t.Fatalf("expected source port %d, got %d", 54321, ctx.SourcePort)
-	}
-	if ctx.DestinationIP != "198.51.100.22" {
-		t.Fatalf("expected destination IP %q, got %q", "198.51.100.22", ctx.DestinationIP)
-	}
-	if ctx.DestinationPort != 443 {
-		t.Fatalf("expected destination port %d, got %d", 443, ctx.DestinationPort)
+	if ctx.Destination != netip.MustParseAddrPort("198.51.100.22:443") {
+		t.Fatalf("expected destination %v, got %v", "198.51.100.22:443", ctx.Destination)
 	}
 	if ctx.Command != statute.CommandConnect {
 		t.Fatalf("expected command %d, got %d", statute.CommandConnect, ctx.Command)
@@ -138,20 +174,20 @@ func TestNewConnectContextWithFQDNAndUnparsableSourceAddress(t *testing.T) {
 
 	ctx := newConnectContext(request)
 
-	if ctx.Protocol != "socks5" {
-		t.Fatalf("expected protocol %q, got %q", "socks5", ctx.Protocol)
+	if ctx.Protocol != hook.ProtocolSOCKS5 {
+		t.Fatalf("expected protocol %q, got %q", hook.ProtocolSOCKS5, ctx.Protocol)
 	}
-	if ctx.SourceIP != "" {
-		t.Fatalf("expected empty source IP for unparsable source address, got %q", ctx.SourceIP)
-	}
-	if ctx.SourcePort != 0 {
-		t.Fatalf("expected source port 0 for unparsable source address, got %d", ctx.SourcePort)
+	if ctx.Source.IsValid() || ctx.Source.Port() != 0 {
+		t.Fatalf("expected zero source for unparsable source address, got %v", ctx.Source)
 	}
 	if ctx.DestinationFQDN != "example.com" {
 		t.Fatalf("expected destination FQDN %q, got %q", "example.com", ctx.DestinationFQDN)
 	}
-	if ctx.DestinationPort != 1080 {
-		t.Fatalf("expected destination port %d, got %d", 1080, ctx.DestinationPort)
+	if ctx.Destination.Addr().IsValid() {
+		t.Fatalf("expected invalid destination IP for FQDN request, got %v", ctx.Destination.Addr())
+	}
+	if ctx.Destination.Port() != 1080 {
+		t.Fatalf("expected destination port %d, got %d", 1080, ctx.Destination.Port())
 	}
 	if ctx.Command != statute.CommandBind {
 		t.Fatalf("expected command %d, got %d", statute.CommandBind, ctx.Command)

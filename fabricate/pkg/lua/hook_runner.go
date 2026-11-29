@@ -2,43 +2,14 @@ package lua
 
 import (
 	"fmt"
+	"net/netip"
+	"strings"
 	"sync"
 
+	"github.com/mazdakn/firecore/fabricate/pkg/hook"
+	"github.com/mazdakn/firecore/filter"
 	gopherlua "github.com/yuin/gopher-lua"
 )
-
-// ConnectContext holds all contextual information for an incoming connection/session
-// and is passed to the Lua hook as a table.
-type ConnectContext struct {
-	// Protocol is the transport/proxy protocol (e.g. "socks5", "udp").
-	Protocol string
-	// SourceIP is the IP address of the client.
-	SourceIP string
-	// SourcePort is the port number of the client.
-	SourcePort int
-	// DestinationFQDN is the domain name requested by the client, if any.
-	DestinationFQDN string
-	// DestinationIP is the resolved IP of the destination, if any.
-	DestinationIP string
-	// DestinationPort is the port number of the destination.
-	DestinationPort int
-	// Command is the SOCKS5 command byte (1=connect, 2=bind, 3=associate), or 0 for raw UDP.
-	Command uint8
-	// AuthMethod is the negotiated SOCKS5 auth method byte.
-	AuthMethod uint8
-	// AuthUsername is the authenticated username, when username/password auth is used.
-	AuthUsername string
-	// AuthPassword is the authenticated password, when username/password auth is used.
-	AuthPassword string
-}
-
-// PacketWriteResult holds the outcome of an on_packet_write Lua hook invocation.
-type PacketWriteResult struct {
-	Data            []byte
-	Drop            bool
-	DestinationIP   string
-	DestinationPort int
-}
 
 type HookRunner struct {
 	L                *gopherlua.LState
@@ -46,6 +17,8 @@ type HookRunner struct {
 	hasOnConnect     bool
 	hasOnPacketWrite bool
 }
+
+var _ hook.Hook = (*HookRunner)(nil)
 
 func NewHookRunner(scriptFile string) (*HookRunner, error) {
 	L := gopherlua.NewState()
@@ -66,25 +39,34 @@ func NewHookRunner(scriptFile string) (*HookRunner, error) {
 }
 
 func (r *HookRunner) HasOnConnect() bool {
-	return r.hasOnConnect
+	return r != nil && r.hasOnConnect
 }
 
 func (r *HookRunner) HasOnPacketWrite() bool {
-	return r.hasOnPacketWrite
+	return r != nil && r.hasOnPacketWrite
 }
 
 func (r *HookRunner) Close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.L.Close()
 }
 
-func (r *HookRunner) newConnectTable(connCtx ConnectContext) *gopherlua.LTable {
+func addrString(ap netip.AddrPort) string {
+	if !ap.Addr().IsValid() {
+		return ""
+	}
+	return ap.Addr().Unmap().String()
+}
+
+func (r *HookRunner) newConnectTable(connCtx hook.ConnectContext) *gopherlua.LTable {
 	tbl := r.L.NewTable()
 	r.L.SetField(tbl, "protocol", gopherlua.LString(connCtx.Protocol))
-	r.L.SetField(tbl, "source_ip", gopherlua.LString(connCtx.SourceIP))
-	r.L.SetField(tbl, "source_port", gopherlua.LNumber(connCtx.SourcePort))
+	r.L.SetField(tbl, "source_ip", gopherlua.LString(addrString(connCtx.Source)))
+	r.L.SetField(tbl, "source_port", gopherlua.LNumber(connCtx.Source.Port()))
 	r.L.SetField(tbl, "destination_fqdn", gopherlua.LString(connCtx.DestinationFQDN))
-	r.L.SetField(tbl, "destination_ip", gopherlua.LString(connCtx.DestinationIP))
-	r.L.SetField(tbl, "destination_port", gopherlua.LNumber(connCtx.DestinationPort))
+	r.L.SetField(tbl, "destination_ip", gopherlua.LString(addrString(connCtx.Destination)))
+	r.L.SetField(tbl, "destination_port", gopherlua.LNumber(connCtx.Destination.Port()))
 	r.L.SetField(tbl, "command", gopherlua.LNumber(connCtx.Command))
 	r.L.SetField(tbl, "auth_method", gopherlua.LNumber(connCtx.AuthMethod))
 	r.L.SetField(tbl, "auth_username", gopherlua.LString(connCtx.AuthUsername))
@@ -92,10 +74,25 @@ func (r *HookRunner) newConnectTable(connCtx ConnectContext) *gopherlua.LTable {
 	return tbl
 }
 
-// CallOnConnect manages the Go-to-Lua communication.
-func (r *HookRunner) CallOnConnect(connCtx ConnectContext) (string, error) {
-	if !r.hasOnConnect {
-		return "", nil
+func parseConnectAction(v gopherlua.LValue) filter.Action {
+	if v == gopherlua.LNil {
+		return filter.Undecided
+	}
+	switch strings.ToLower(v.String()) {
+	case "drop":
+		return filter.Drop
+	case "allow", "accept":
+		return filter.Accept
+	default:
+		return filter.Undecided
+	}
+}
+
+// OnConnect invokes the Lua on_connect hook and translates its string verdict
+// into a firecore filter.Action.
+func (r *HookRunner) OnConnect(connCtx hook.ConnectContext) (filter.Action, error) {
+	if !r.HasOnConnect() {
+		return filter.Undecided, nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -108,25 +105,27 @@ func (r *HookRunner) CallOnConnect(connCtx ConnectContext) (string, error) {
 	err := r.L.PCall(1, 1, nil)
 	verdict := r.L.Get(-1)
 	r.L.Pop(1)
-	return verdict.String(), err
+	if err != nil {
+		return filter.Undecided, err
+	}
+	return parseConnectAction(verdict), nil
 }
 
-// CallOnPacketWrite invokes the Lua packet write hook and allows it to rewrite bytes,
-// drop the packet, or redirect the destination address.
-func (r *HookRunner) CallOnPacketWrite(connCtx ConnectContext, direction string, data []byte) (PacketWriteResult, error) {
-	res := PacketWriteResult{
-		Data:            data,
-		DestinationIP:   connCtx.DestinationIP,
-		DestinationPort: connCtx.DestinationPort,
+// OnPacketWrite invokes the Lua on_packet_write hook and allows it to rewrite
+// bytes, drop the packet, or redirect the destination address.
+func (r *HookRunner) OnPacketWrite(connCtx hook.ConnectContext, dir hook.Direction, data []byte) (hook.PacketWriteResult, error) {
+	res := hook.PacketWriteResult{
+		Data:        data,
+		Destination: connCtx.Destination,
 	}
-	if !r.hasOnPacketWrite {
+	if !r.HasOnPacketWrite() {
 		return res, nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	tbl := r.newConnectTable(connCtx)
-	r.L.SetField(tbl, "direction", gopherlua.LString(direction))
+	r.L.SetField(tbl, "direction", gopherlua.LString(dir))
 	r.L.SetField(tbl, "data", gopherlua.LString(string(data)))
 	r.L.SetField(tbl, "data_len", gopherlua.LNumber(len(data)))
 
@@ -137,42 +136,56 @@ func (r *HookRunner) CallOnPacketWrite(connCtx ConnectContext, direction string,
 	result := r.L.Get(-1)
 	r.L.Pop(1)
 	if err != nil {
-		return PacketWriteResult{}, err
+		return hook.PacketWriteResult{}, err
 	}
 
+	destIP := addrString(connCtx.Destination)
+	destPort := int(connCtx.Destination.Port())
+
 	if ipVal, ok := r.L.GetField(tbl, "destination_ip").(gopherlua.LString); ok {
-		res.DestinationIP = string(ipVal)
+		destIP = string(ipVal)
 	}
 	if portVal, ok := r.L.GetField(tbl, "destination_port").(gopherlua.LNumber); ok {
-		res.DestinationPort = int(portVal)
+		destPort = int(portVal)
 	}
 
 	switch v := result.(type) {
 	case *gopherlua.LNilType:
-		return res, nil
 	case gopherlua.LBool:
 		if !bool(v) {
-			res.Drop = true
+			res.Action = filter.Drop
 		}
-		return res, nil
 	case gopherlua.LString:
 		res.Data = []byte(string(v))
-		return res, nil
 	case *gopherlua.LTable:
 		if b, ok := r.L.GetField(v, "drop").(gopherlua.LBool); ok && bool(b) {
-			res.Drop = true
+			res.Action = filter.Drop
 		}
 		if s, ok := r.L.GetField(v, "data").(gopherlua.LString); ok {
 			res.Data = []byte(string(s))
 		}
 		if ip, ok := r.L.GetField(v, "destination_ip").(gopherlua.LString); ok {
-			res.DestinationIP = string(ip)
+			destIP = string(ip)
 		}
 		if port, ok := r.L.GetField(v, "destination_port").(gopherlua.LNumber); ok {
-			res.DestinationPort = int(port)
+			destPort = int(port)
 		}
-		return res, nil
 	default:
-		return PacketWriteResult{}, fmt.Errorf("on_packet_write must return string, table, boolean, or nil, got %s", result.Type().String())
+		return hook.PacketWriteResult{}, fmt.Errorf("on_packet_write must return string, table, boolean, or nil, got %s", result.Type().String())
 	}
+
+	if destPort < 0 || destPort > 65535 {
+		return hook.PacketWriteResult{}, fmt.Errorf("on_packet_write invalid destination_port: %d", destPort)
+	}
+	port := uint16(destPort)
+	if destIP == "" {
+		res.Destination = netip.AddrPortFrom(netip.Addr{}, port)
+	} else if addr, err := netip.ParseAddr(destIP); err == nil {
+		res.Destination = netip.AddrPortFrom(addr.Unmap(), port)
+	} else {
+		res.DestinationHost = destIP
+		res.Destination = netip.AddrPortFrom(netip.Addr{}, port)
+	}
+
+	return res, nil
 }

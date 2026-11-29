@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/mazdakn/firecore/fabricate/pkg/hook"
+	"github.com/mazdakn/firecore/filter"
 )
 
 func runHelperScript(t *testing.T, script string) *HookRunner {
@@ -77,7 +80,7 @@ end
 `
 	runner := runHelperScript(t, script)
 
-	res, err := runner.CallOnPacketWrite(ConnectContext{Protocol: "udp"}, "client_to_remote", []byte{1, 0, 0, 0, 'o', 'k'})
+	res, err := runner.OnPacketWrite(hook.ConnectContext{Protocol: hook.ProtocolUDP}, hook.ClientToRemote, []byte{1, 0, 0, 0, 'o', 'k'})
 	if err != nil {
 		t.Fatalf("call on_packet_write: %v", err)
 	}
@@ -174,17 +177,17 @@ func TestWGHeaderObfsScript(t *testing.T) {
 		4: 0x44444444,
 	}
 
-	udpCtx := ConnectContext{Protocol: "udp"}
+	udpCtx := hook.ConnectContext{Protocol: hook.ProtocolUDP}
 	for wgType, wantObfs := range expectedHeaders {
 		orig := make([]byte, 16)
 		binary.LittleEndian.PutUint32(orig[:4], wgType)
 		copy(orig[4:], []byte("payload-data"))
 
-		obfsRes, err := clientRunner.CallOnPacketWrite(udpCtx, "client_to_remote", orig)
+		obfsRes, err := clientRunner.OnPacketWrite(udpCtx, hook.ClientToRemote, orig)
 		if err != nil {
 			t.Fatalf("client obfuscate type %d: %v", wgType, err)
 		}
-		if obfsRes.Drop {
+		if obfsRes.Action == filter.Drop {
 			t.Fatalf("client unexpectedly dropped type %d", wgType)
 		}
 		if got := binary.LittleEndian.Uint32(obfsRes.Data[:4]); got != wantObfs {
@@ -194,49 +197,49 @@ func TestWGHeaderObfsScript(t *testing.T) {
 			t.Fatalf("type %d: body mutated during obfuscation", wgType)
 		}
 
-		deobfsRes, err := serverRunner.CallOnPacketWrite(udpCtx, "client_to_remote", obfsRes.Data)
+		deobfsRes, err := serverRunner.OnPacketWrite(udpCtx, hook.ClientToRemote, obfsRes.Data)
 		if err != nil {
 			t.Fatalf("server deobfuscate type %d: %v", wgType, err)
 		}
-		if deobfsRes.Drop || !bytes.Equal(deobfsRes.Data, orig) {
-			t.Fatalf("type %d: server roundtrip mismatch: drop=%v got=%x want=%x", wgType, deobfsRes.Drop, deobfsRes.Data, orig)
+		if deobfsRes.Action == filter.Drop || !bytes.Equal(deobfsRes.Data, orig) {
+			t.Fatalf("type %d: server roundtrip mismatch: action=%v got=%x want=%x", wgType, deobfsRes.Action, deobfsRes.Data, orig)
 		}
 
 		// Reverse path: server -> client
-		serverOut, err := serverRunner.CallOnPacketWrite(udpCtx, "remote_to_client", orig)
+		serverOut, err := serverRunner.OnPacketWrite(udpCtx, hook.RemoteToClient, orig)
 		if err != nil {
 			t.Fatalf("server obfuscate reply type %d: %v", wgType, err)
 		}
-		if serverOut.Drop || binary.LittleEndian.Uint32(serverOut.Data[:4]) != wantObfs {
-			t.Fatalf("server reply type %d unexpected: drop=%v data=%x", wgType, serverOut.Drop, serverOut.Data)
+		if serverOut.Action == filter.Drop || binary.LittleEndian.Uint32(serverOut.Data[:4]) != wantObfs {
+			t.Fatalf("server reply type %d unexpected: action=%v data=%x", wgType, serverOut.Action, serverOut.Data)
 		}
 
-		clientIn, err := clientRunner.CallOnPacketWrite(udpCtx, "remote_to_client", serverOut.Data)
+		clientIn, err := clientRunner.OnPacketWrite(udpCtx, hook.RemoteToClient, serverOut.Data)
 		if err != nil {
 			t.Fatalf("client deobfuscate reply type %d: %v", wgType, err)
 		}
-		if clientIn.Drop || !bytes.Equal(clientIn.Data, orig) {
-			t.Fatalf("reply type %d roundtrip mismatch: drop=%v got=%x want=%x", wgType, clientIn.Drop, clientIn.Data, orig)
+		if clientIn.Action == filter.Drop || !bytes.Equal(clientIn.Data, orig) {
+			t.Fatalf("reply type %d roundtrip mismatch: action=%v got=%x want=%x", wgType, clientIn.Action, clientIn.Data, orig)
 		}
 	}
 
 	// Non-matching and short UDP packets should be dropped.
 	for _, bad := range [][]byte{{1, 2, 3}, {9, 0, 0, 0, 'x'}} {
-		res, err := serverRunner.CallOnPacketWrite(udpCtx, "client_to_remote", bad)
+		res, err := serverRunner.OnPacketWrite(udpCtx, hook.ClientToRemote, bad)
 		if err != nil {
 			t.Fatalf("server bad packet %x: %v", bad, err)
 		}
-		if !res.Drop {
+		if res.Action != filter.Drop {
 			t.Fatalf("expected server to drop unrecognized packet %x", bad)
 		}
 	}
 
 	// Non-UDP (SOCKS5) traffic passes through unchanged.
-	socksRes, err := clientRunner.CallOnPacketWrite(ConnectContext{Protocol: "socks5"}, "client_to_remote", []byte("GET / HTTP/1.1"))
+	socksRes, err := clientRunner.OnPacketWrite(hook.ConnectContext{Protocol: hook.ProtocolSOCKS5}, hook.ClientToRemote, []byte("GET / HTTP/1.1"))
 	if err != nil {
 		t.Fatalf("socks5 passthrough: %v", err)
 	}
-	if socksRes.Drop || string(socksRes.Data) != "GET / HTTP/1.1" {
+	if socksRes.Action == filter.Drop || string(socksRes.Data) != "GET / HTTP/1.1" {
 		t.Fatalf("expected socks5 passthrough, got %+v", socksRes)
 	}
 }

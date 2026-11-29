@@ -1,12 +1,16 @@
 package lua
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/mazdakn/firecore/fabricate/pkg/hook"
+	"github.com/mazdakn/firecore/filter"
 )
 
-func TestCallOnPacketWrite(t *testing.T) {
+func TestOnPacketWrite(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -40,26 +44,26 @@ end
 		t.Fatalf("expected on_packet_write hook to be detected")
 	}
 
-	verdict, err := runner.CallOnConnect(ConnectContext{})
+	verdict, err := runner.OnConnect(hook.ConnectContext{})
 	if err != nil {
 		t.Fatalf("call on_connect: %v", err)
 	}
-	if verdict != "ALLOW" {
-		t.Fatalf("unexpected verdict: %q", verdict)
+	if verdict != filter.Accept {
+		t.Fatalf("unexpected verdict: %v", verdict)
 	}
 
-	rewritten, err := runner.CallOnPacketWrite(ConnectContext{Protocol: "socks5"}, "client_to_remote", []byte("hello"))
+	rewritten, err := runner.OnPacketWrite(hook.ConnectContext{Protocol: hook.ProtocolSOCKS5}, hook.ClientToRemote, []byte("hello"))
 	if err != nil {
 		t.Fatalf("call on_packet_write rewrite: %v", err)
 	}
 	if string(rewritten.Data) != "HELLO" {
 		t.Fatalf("unexpected rewritten payload: %q", string(rewritten.Data))
 	}
-	if rewritten.Drop {
+	if rewritten.Action == filter.Drop {
 		t.Fatalf("did not expect packet to be dropped")
 	}
 
-	unchanged, err := runner.CallOnPacketWrite(ConnectContext{Protocol: "socks5"}, "remote_to_client", []byte("hello"))
+	unchanged, err := runner.OnPacketWrite(hook.ConnectContext{Protocol: hook.ProtocolSOCKS5}, hook.RemoteToClient, []byte("hello"))
 	if err != nil {
 		t.Fatalf("call on_packet_write passthrough: %v", err)
 	}
@@ -68,7 +72,7 @@ end
 	}
 }
 
-func TestCallOnPacketWriteDropAndRedirect(t *testing.T) {
+func TestOnPacketWriteDropAndRedirect(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -106,46 +110,45 @@ end
 	}
 	defer runner.Close()
 
-	baseCtx := ConnectContext{
-		Protocol:        "udp",
-		DestinationIP:   "127.0.0.1",
-		DestinationPort: 8080,
+	baseCtx := hook.ConnectContext{
+		Protocol:    hook.ProtocolUDP,
+		Destination: netip.MustParseAddrPort("127.0.0.1:8080"),
 	}
 
-	res, err := runner.CallOnPacketWrite(baseCtx, "client_to_remote", []byte("drop-bool"))
+	res, err := runner.OnPacketWrite(baseCtx, hook.ClientToRemote, []byte("drop-bool"))
 	if err != nil {
 		t.Fatalf("drop-bool: %v", err)
 	}
-	if !res.Drop {
-		t.Fatalf("expected drop-bool to set Drop=true")
+	if res.Action != filter.Drop {
+		t.Fatalf("expected drop-bool to set Action=Drop, got %v", res.Action)
 	}
 
-	res, err = runner.CallOnPacketWrite(baseCtx, "client_to_remote", []byte("drop-table"))
+	res, err = runner.OnPacketWrite(baseCtx, hook.ClientToRemote, []byte("drop-table"))
 	if err != nil {
 		t.Fatalf("drop-table: %v", err)
 	}
-	if !res.Drop {
-		t.Fatalf("expected drop-table to set Drop=true")
+	if res.Action != filter.Drop {
+		t.Fatalf("expected drop-table to set Action=Drop, got %v", res.Action)
 	}
 
-	res, err = runner.CallOnPacketWrite(baseCtx, "client_to_remote", []byte("redirect-table"))
+	res, err = runner.OnPacketWrite(baseCtx, hook.ClientToRemote, []byte("redirect-table"))
 	if err != nil {
 		t.Fatalf("redirect-table: %v", err)
 	}
-	if res.Drop || string(res.Data) != "redirected" || res.DestinationIP != "10.0.0.99" || res.DestinationPort != 5353 {
+	if res.Action == filter.Drop || string(res.Data) != "redirected" || res.Destination != netip.MustParseAddrPort("10.0.0.99:5353") {
 		t.Fatalf("unexpected redirect-table result: %+v", res)
 	}
 
-	res, err = runner.CallOnPacketWrite(baseCtx, "client_to_remote", []byte("redirect-ctx"))
+	res, err = runner.OnPacketWrite(baseCtx, hook.ClientToRemote, []byte("redirect-ctx"))
 	if err != nil {
 		t.Fatalf("redirect-ctx: %v", err)
 	}
-	if res.Drop || string(res.Data) != "mutated" || res.DestinationIP != "10.0.0.42" || res.DestinationPort != 9000 {
+	if res.Action == filter.Drop || string(res.Data) != "mutated" || res.Destination != netip.MustParseAddrPort("10.0.0.42:9000") {
 		t.Fatalf("unexpected redirect-ctx result: %+v", res)
 	}
 }
 
-func TestCallOnPacketWriteRejectsInvalidReturnType(t *testing.T) {
+func TestOnPacketWriteRejectsInvalidReturnType(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -165,7 +168,7 @@ end
 	}
 	defer runner.Close()
 
-	if _, err := runner.CallOnPacketWrite(ConnectContext{}, "client_to_remote", []byte("hello")); err == nil {
+	if _, err := runner.OnPacketWrite(hook.ConnectContext{}, hook.ClientToRemote, []byte("hello")); err == nil {
 		t.Fatalf("expected invalid return type error")
 	}
 }

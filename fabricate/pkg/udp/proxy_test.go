@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mazdakn/firecore/fabricate/pkg/hook"
 	luaHooks "github.com/mazdakn/firecore/fabricate/pkg/lua"
+	"github.com/mazdakn/firecore/filter"
+	"github.com/mazdakn/firecore/proto"
 )
 
 func startUDPEchoServer(t *testing.T, prefix string) (*net.UDPConn, netip.AddrPort) {
@@ -41,25 +44,8 @@ func startUDPEchoServer(t *testing.T, prefix string) (*net.UDPConn, netip.AddrPo
 	return conn, conn.LocalAddr().(*net.UDPAddr).AddrPort()
 }
 
-func startUDPProxy(t *testing.T, remoteAddr string, script string) netip.AddrPort {
+func startUDPProxyWithHook(t *testing.T, remoteAddr string, h hook.Hook) netip.AddrPort {
 	t.Helper()
-
-	var runner *luaHooks.HookRunner
-	if script != "" {
-		dir := t.TempDir()
-		scriptPath := filepath.Join(dir, "hooks.lua")
-		if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
-			t.Fatalf("write script: %v", err)
-		}
-		var err error
-		runner, err = luaHooks.NewHookRunner(scriptPath)
-		if err != nil {
-			t.Fatalf("new hook runner: %v", err)
-		}
-		t.Cleanup(func() {
-			runner.Close()
-		})
-	}
 
 	listener, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
 	if err != nil {
@@ -70,7 +56,7 @@ func startUDPProxy(t *testing.T, remoteAddr string, script string) netip.AddrPor
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = Serve(ctx, listener, remoteAddr, runner, 2*time.Second)
+		_ = Serve(ctx, listener, remoteAddr, h, 2*time.Second)
 	}()
 
 	t.Cleanup(func() {
@@ -80,6 +66,27 @@ func startUDPProxy(t *testing.T, remoteAddr string, script string) netip.AddrPor
 	})
 
 	return listener.LocalAddr().(*net.UDPAddr).AddrPort()
+}
+
+func startUDPProxy(t *testing.T, remoteAddr string, script string) netip.AddrPort {
+	t.Helper()
+
+	var h hook.Hook
+	if script != "" {
+		dir := t.TempDir()
+		scriptPath := filepath.Join(dir, "hooks.lua")
+		if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+			t.Fatalf("write script: %v", err)
+		}
+		runner, err := luaHooks.NewHookRunner(scriptPath)
+		if err != nil {
+			t.Fatalf("new hook runner: %v", err)
+		}
+		t.Cleanup(runner.Close)
+		h = runner
+	}
+
+	return startUDPProxyWithHook(t, remoteAddr, h)
 }
 
 func TestUDPProxyRewriteAndEcho(t *testing.T) {
@@ -228,25 +235,7 @@ func startUDPProxyWithFile(t *testing.T, remoteAddr, scriptPath string) netip.Ad
 	}
 	t.Cleanup(runner.Close)
 
-	listener, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
-	if err != nil {
-		t.Fatalf("listen proxy udp: %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = Serve(ctx, listener, remoteAddr, runner, 2*time.Second)
-	}()
-
-	t.Cleanup(func() {
-		cancel()
-		_ = listener.Close()
-		<-done
-	})
-
-	return listener.LocalAddr().(*net.UDPAddr).AddrPort()
+	return startUDPProxyWithHook(t, remoteAddr, runner)
 }
 
 func TestUDPProxyWireGuardHeaderObfuscation(t *testing.T) {
@@ -423,5 +412,52 @@ func TestUDPProxyWireGuardHeaderObfuscation(t *testing.T) {
 	defer serverSeenMu.Unlock()
 	if len(serverSeen) != 2 || !bytes.Equal(serverSeen[0], initPkt) || !bytes.Equal(serverSeen[1], dataPkt) {
 		t.Fatalf("fake WG server did not receive expected unobfuscated packets (count=%d)", len(serverSeen))
+	}
+}
+
+func TestUDPProxyWithFilterEngine(t *testing.T) {
+	t.Parallel()
+
+	_, echoAddr := startUDPEchoServer(t, "echo:")
+
+	engine := filter.New()
+	dropBlocked, err := filter.NewRule(
+		filter.WithProto(proto.UDP),
+		filter.WithPayload("^blocked"),
+		filter.WithAction(filter.Drop),
+	)
+	if err != nil {
+		t.Fatalf("new rule: %v", err)
+	}
+	if err := engine.AddRule(dropBlocked); err != nil {
+		t.Fatalf("add rule: %v", err)
+	}
+
+	proxyAddr := startUDPProxyWithHook(t, echoAddr.String(), hook.NewFilterHook(engine))
+
+	client, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(proxyAddr))
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if _, err := client.Write([]byte("blocked-msg")); err != nil {
+		t.Fatalf("write blocked: %v", err)
+	}
+	if _, err := client.Write([]byte("allowed-msg")); err != nil {
+		t.Fatalf("write allowed: %v", err)
+	}
+
+	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 1024)
+	n, err := client.Read(buf)
+	if err != nil {
+		t.Fatalf("read allowed reply: %v", err)
+	}
+	if got := string(buf[:n]); got != "echo:allowed-msg" {
+		t.Fatalf("unexpected reply: got %q, want %q", got, "echo:allowed-msg")
+	}
+	if dropBlocked.PacketCount() != 1 {
+		t.Fatalf("expected drop rule packet count 1, got %d", dropBlocked.PacketCount())
 	}
 }

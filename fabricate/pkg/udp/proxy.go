@@ -13,7 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	luaHooks "github.com/mazdakn/firecore/fabricate/pkg/lua"
+	"github.com/mazdakn/firecore/fabricate/pkg/hook"
+	"github.com/mazdakn/firecore/filter"
 )
 
 const (
@@ -25,7 +26,7 @@ const (
 type udpSession struct {
 	clientAddr   netip.AddrPort
 	upstreamConn *net.UDPConn
-	connCtx      luaHooks.ConnectContext
+	connCtx      hook.ConnectContext
 	lastActive   atomic.Int64
 	closeOnce    sync.Once
 }
@@ -43,7 +44,7 @@ func (s *udpSession) close() {
 type proxyServer struct {
 	listener       *net.UDPConn
 	defaultRemote  netip.AddrPort
-	hookRunner     *luaHooks.HookRunner
+	hook           hook.Hook
 	sessionTimeout time.Duration
 
 	sessionsMu sync.Mutex
@@ -54,7 +55,7 @@ type proxyServer struct {
 func newProxyServer(
 	listener *net.UDPConn,
 	remoteAddress string,
-	hookRunner *luaHooks.HookRunner,
+	h hook.Hook,
 	sessionTimeout time.Duration,
 ) (*proxyServer, error) {
 	if sessionTimeout <= 0 {
@@ -67,13 +68,14 @@ func newProxyServer(
 		if err != nil {
 			return nil, fmt.Errorf("invalid remote UDP address %q: %w", remoteAddress, err)
 		}
-		defaultRemote = addr.AddrPort()
+		ap := addr.AddrPort()
+		defaultRemote = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 	}
 
 	return &proxyServer{
 		listener:       listener,
 		defaultRemote:  defaultRemote,
-		hookRunner:     hookRunner,
+		hook:           h,
 		sessionTimeout: sessionTimeout,
 		sessions:       make(map[netip.AddrPort]*udpSession),
 	}, nil
@@ -84,10 +86,10 @@ func Serve(
 	ctx context.Context,
 	listener *net.UDPConn,
 	remoteAddress string,
-	hookRunner *luaHooks.HookRunner,
+	h hook.Hook,
 	sessionTimeout time.Duration,
 ) error {
-	srv, err := newProxyServer(listener, remoteAddress, hookRunner, sessionTimeout)
+	srv, err := newProxyServer(listener, remoteAddress, h, sessionTimeout)
 	if err != nil {
 		return err
 	}
@@ -181,29 +183,24 @@ func (p *proxyServer) getOrCreateSession(ctx context.Context, clientAddr netip.A
 	return sess, true
 }
 
-func (p *proxyServer) newConnectContext(clientAddr netip.AddrPort) luaHooks.ConnectContext {
-	connCtx := luaHooks.ConnectContext{
-		Protocol:   "udp",
-		SourceIP:   clientAddr.Addr().Unmap().String(),
-		SourcePort: int(clientAddr.Port()),
+func (p *proxyServer) newConnectContext(clientAddr netip.AddrPort) hook.ConnectContext {
+	return hook.ConnectContext{
+		Protocol:    hook.ProtocolUDP,
+		Source:      netip.AddrPortFrom(clientAddr.Addr().Unmap(), clientAddr.Port()),
+		Destination: p.defaultRemote,
 	}
-	if p.defaultRemote.IsValid() {
-		connCtx.DestinationIP = p.defaultRemote.Addr().Unmap().String()
-		connCtx.DestinationPort = int(p.defaultRemote.Port())
-	}
-	return connCtx
 }
 
-func (p *proxyServer) authorizeSession(clientAddr netip.AddrPort, connCtx luaHooks.ConnectContext) bool {
-	if p.hookRunner == nil || !p.hookRunner.HasOnConnect() {
+func (p *proxyServer) authorizeSession(clientAddr netip.AddrPort, connCtx hook.ConnectContext) bool {
+	if p.hook == nil || !p.hook.HasOnConnect() {
 		return true
 	}
-	verdict, err := p.hookRunner.CallOnConnect(connCtx)
+	verdict, err := p.hook.OnConnect(connCtx)
 	if err != nil {
 		slog.Error("UDP on_connect hook error", "err", err)
 		return false
 	}
-	if verdict == "DROP" {
+	if verdict == filter.Drop {
 		slog.Info("UDP session dropped by on_connect", "client", clientAddr)
 		return false
 	}
@@ -212,17 +209,17 @@ func (p *proxyServer) authorizeSession(clientAddr netip.AddrPort, connCtx luaHoo
 
 func (p *proxyServer) prepareClientForward(sess *udpSession, payload []byte) ([]byte, netip.AddrPort, bool) {
 	targetAddr := p.defaultRemote
-	if p.hookRunner != nil && p.hookRunner.HasOnPacketWrite() {
-		res, err := p.hookRunner.CallOnPacketWrite(sess.connCtx, "client_to_remote", payload)
+	if p.hook != nil && p.hook.HasOnPacketWrite() {
+		res, err := p.hook.OnPacketWrite(sess.connCtx, hook.ClientToRemote, payload)
 		if err != nil {
 			slog.Error("UDP on_packet_write (client_to_remote) error", "err", err)
 			return nil, netip.AddrPort{}, false
 		}
-		if res.Drop {
+		if res.Action == filter.Drop {
 			return nil, netip.AddrPort{}, false
 		}
 		payload = res.Data
-		targetAddr, err = resolveTargetAddr(res.DestinationIP, res.DestinationPort, p.defaultRemote)
+		targetAddr, err = resolveTargetAddr(res.DestinationHost, res.Destination, p.defaultRemote)
 		if err != nil {
 			slog.Error("UDP target resolution failed", "err", err)
 			return nil, netip.AddrPort{}, false
@@ -279,25 +276,23 @@ func (p *proxyServer) forwardUpstreamDatagram(sess *udpSession, remoteAddr netip
 
 func (p *proxyServer) prepareUpstreamReply(sess *udpSession, remoteAddr netip.AddrPort, payload []byte) ([]byte, netip.AddrPort, bool) {
 	clientTarget := sess.clientAddr
-	if p.hookRunner == nil || !p.hookRunner.HasOnPacketWrite() {
+	if p.hook == nil || !p.hook.HasOnPacketWrite() {
 		return payload, clientTarget, true
 	}
 
 	replyCtx := sess.connCtx
-	replyCtx.DestinationIP = remoteAddr.Addr().Unmap().String()
-	replyCtx.DestinationPort = int(remoteAddr.Port())
+	replyCtx.Destination = netip.AddrPortFrom(remoteAddr.Addr().Unmap(), remoteAddr.Port())
 
-	res, err := p.hookRunner.CallOnPacketWrite(replyCtx, "remote_to_client", payload)
+	res, err := p.hook.OnPacketWrite(replyCtx, hook.RemoteToClient, payload)
 	if err != nil {
 		slog.Error("UDP on_packet_write (remote_to_client) error", "err", err)
 		return nil, netip.AddrPort{}, false
 	}
-	if res.Drop {
+	if res.Action == filter.Drop {
 		return nil, netip.AddrPort{}, false
 	}
-	if (res.DestinationIP != "" && res.DestinationIP != replyCtx.DestinationIP) ||
-		(res.DestinationPort > 0 && res.DestinationPort != replyCtx.DestinationPort) {
-		if overridden, err := resolveTargetAddr(res.DestinationIP, res.DestinationPort, sess.clientAddr); err == nil {
+	if res.DestinationHost != "" || (res.Destination != replyCtx.Destination && res.Destination.IsValid()) {
+		if overridden, err := resolveTargetAddr(res.DestinationHost, res.Destination, sess.clientAddr); err == nil {
 			clientTarget = overridden
 		}
 	}
@@ -355,21 +350,22 @@ func (p *proxyServer) closeExpiredSessions(cutoff int64) {
 	}
 }
 
-func resolveTargetAddr(host string, port int, fallback netip.AddrPort) (netip.AddrPort, error) {
-	if host != "" && port > 0 {
-		if addr, err := netip.ParseAddr(host); err == nil && port <= 65535 {
-			return netip.AddrPortFrom(addr, uint16(port)), nil
-		}
-		udpAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, strconv.Itoa(port)))
+func resolveTargetAddr(host string, dst netip.AddrPort, fallback netip.AddrPort) (netip.AddrPort, error) {
+	if host != "" && dst.Port() > 0 {
+		udpAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, strconv.Itoa(int(dst.Port()))))
 		if err != nil {
 			return netip.AddrPort{}, err
 		}
-		return udpAddr.AddrPort(), nil
+		ap := udpAddr.AddrPort()
+		return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
+	}
+	if dst.IsValid() && dst.Port() > 0 {
+		return dst, nil
 	}
 	if fallback.IsValid() {
 		return fallback, nil
 	}
-	return netip.AddrPort{}, errors.New("no UDP destination address configured or provided by Lua hook")
+	return netip.AddrPort{}, errors.New("no UDP destination address configured or provided by hook")
 }
 
 func isTimeoutError(err error) bool {
@@ -378,18 +374,7 @@ func isTimeoutError(err error) bool {
 }
 
 // Run starts the standalone UDP proxy server on localAddress and forwards to remoteAddress.
-func Run(ctx context.Context, localAddress, remoteAddress, scriptFile string, sessionTimeout time.Duration) {
-	var hookRunner *luaHooks.HookRunner
-	if scriptFile != "" {
-		var err error
-		hookRunner, err = luaHooks.NewHookRunner(scriptFile)
-		if err != nil {
-			slog.Error("Failed to initialize lua script for UDP proxy", "err", err)
-			os.Exit(1)
-		}
-		defer hookRunner.Close()
-	}
-
+func Run(ctx context.Context, localAddress, remoteAddress string, h hook.Hook, sessionTimeout time.Duration) {
 	localAddr, err := net.ResolveUDPAddr("udp", localAddress)
 	if err != nil {
 		slog.Error("Invalid UDP local address", "address", localAddress, "err", err)
@@ -404,7 +389,7 @@ func Run(ctx context.Context, localAddress, remoteAddress, scriptFile string, se
 	defer listener.Close() //nolint: errcheck
 
 	slog.Info("Fabricate UDP proxy listening", "address", listener.LocalAddr(), "remote", remoteAddress)
-	if err := Serve(ctx, listener, remoteAddress, hookRunner, sessionTimeout); err != nil {
+	if err := Serve(ctx, listener, remoteAddress, h, sessionTimeout); err != nil {
 		slog.Error("UDP server failed", "err", err)
 		os.Exit(1)
 	}

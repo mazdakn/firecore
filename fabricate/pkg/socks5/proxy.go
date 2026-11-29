@@ -11,26 +11,32 @@ import (
 	"os"
 	"strings"
 
-	luaHooks "github.com/mazdakn/firecore/fabricate/pkg/lua"
+	"github.com/mazdakn/firecore/fabricate/pkg/hook"
+	"github.com/mazdakn/firecore/filter"
 	gosocks5 "github.com/things-go/go-socks5"
 	"github.com/things-go/go-socks5/statute"
 )
 
 const proxyBufferSize = 32 * 1024
 
-func newConnectContext(request *gosocks5.Request) luaHooks.ConnectContext {
-	connCtx := luaHooks.ConnectContext{
-		Protocol:        "socks5",
+func newConnectContext(request *gosocks5.Request) hook.ConnectContext {
+	connCtx := hook.ConnectContext{
+		Protocol:        hook.ProtocolSOCKS5,
 		DestinationFQDN: request.DestAddr.FQDN,
-		DestinationPort: request.DestAddr.Port,
 		Command:         request.Command,
 	}
+	var destAddr netip.Addr
 	if addr, ok := netip.AddrFromSlice(request.DestAddr.IP); ok {
-		connCtx.DestinationIP = addr.Unmap().String()
+		destAddr = addr.Unmap()
 	}
+	var destPort uint16
+	if request.DestAddr.Port > 0 && request.DestAddr.Port <= 65535 {
+		destPort = uint16(request.DestAddr.Port)
+	}
+	connCtx.Destination = netip.AddrPortFrom(destAddr, destPort)
+
 	if addrPort, err := netip.ParseAddrPort(request.RemoteAddr.String()); err == nil {
-		connCtx.SourceIP = addrPort.Addr().Unmap().String()
-		connCtx.SourcePort = int(addrPort.Port())
+		connCtx.Source = netip.AddrPortFrom(addrPort.Addr().Unmap(), addrPort.Port())
 	}
 	if request.AuthContext != nil {
 		connCtx.AuthMethod = request.AuthContext.Method
@@ -59,7 +65,7 @@ func writeAll(dst io.Writer, data []byte) error {
 	return nil
 }
 
-func proxyWithPacketHook(dst io.Writer, src io.Reader, hookRunner *luaHooks.HookRunner, connCtx luaHooks.ConnectContext, direction string) error {
+func proxyWithPacketHook(dst io.Writer, src io.Reader, h hook.Hook, connCtx hook.ConnectContext, dir hook.Direction) error {
 	if tcpConn, ok := dst.(closeWriter); ok {
 		defer tcpConn.CloseWrite() //nolint: errcheck
 	}
@@ -69,12 +75,12 @@ func proxyWithPacketHook(dst io.Writer, src io.Reader, hookRunner *luaHooks.Hook
 		n, err := src.Read(buf)
 		if n > 0 {
 			payload := buf[:n]
-			if hookRunner != nil && hookRunner.HasOnPacketWrite() {
-				res, err := hookRunner.CallOnPacketWrite(connCtx, direction, payload)
+			if h != nil && h.HasOnPacketWrite() {
+				res, err := h.OnPacketWrite(connCtx, dir, payload)
 				if err != nil {
 					return err
 				}
-				if res.Drop {
+				if res.Action == filter.Drop {
 					continue
 				}
 				payload = res.Data
@@ -92,7 +98,7 @@ func proxyWithPacketHook(dst io.Writer, src io.Reader, hookRunner *luaHooks.Hook
 	}
 }
 
-func handleConnectWithPacketHook(ctx context.Context, writer io.Writer, request *gosocks5.Request, hookRunner *luaHooks.HookRunner) error {
+func handleConnectWithPacketHook(ctx context.Context, writer io.Writer, request *gosocks5.Request, h hook.Hook) error {
 	dialer := &net.Dialer{}
 	target, err := dialer.DialContext(ctx, "tcp", request.DestAddr.String())
 	if err != nil {
@@ -116,10 +122,10 @@ func handleConnectWithPacketHook(ctx context.Context, writer io.Writer, request 
 
 	connCtx := newConnectContext(request)
 	errCh := make(chan error, 2)
-	go func() { errCh <- proxyWithPacketHook(target, request.Reader, hookRunner, connCtx, "client_to_remote") }()
-	go func() { errCh <- proxyWithPacketHook(writer, target, hookRunner, connCtx, "remote_to_client") }()
+	go func() { errCh <- proxyWithPacketHook(target, request.Reader, h, connCtx, hook.ClientToRemote) }()
+	go func() { errCh <- proxyWithPacketHook(writer, target, h, connCtx, hook.RemoteToClient) }()
 
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := <-errCh; err != nil {
 			return err
 		}
@@ -127,45 +133,34 @@ func handleConnectWithPacketHook(ctx context.Context, writer io.Writer, request 
 	return nil
 }
 
-func Run(_ context.Context, address string, scriptFile string) {
-	var hookRunner *luaHooks.HookRunner
-	if scriptFile != "" {
-		var err error
-		hookRunner, err = luaHooks.NewHookRunner(scriptFile)
-		if err != nil {
-			slog.Error("Failed to initialize lua script", "err", err)
-			os.Exit(1)
-		}
-		defer hookRunner.Close()
-	}
-
-	connectMiddleware := func(ctx context.Context, writer io.Writer, request *gosocks5.Request) error {
-		if hookRunner == nil {
+func Run(_ context.Context, address string, h hook.Hook) {
+	connectMiddleware := func(_ context.Context, _ io.Writer, request *gosocks5.Request) error {
+		if h == nil {
 			return nil
 		}
 		connCtx := newConnectContext(request)
-		verdict, err := hookRunner.CallOnConnect(connCtx)
+		verdict, err := h.OnConnect(connCtx)
 		if err != nil {
-			slog.Error("Failed to run lua script", "err", err)
+			slog.Error("Failed to run on_connect hook", "err", err)
 			return err
 		}
 
 		slog.Info("Verdict", "verdict", verdict)
-		if verdict == "DROP" {
+		if verdict == filter.Drop {
 			return fmt.Errorf("forbidden request")
 		}
 		return nil
 	}
 
 	var opts []gosocks5.Option
-	if hookRunner != nil && hookRunner.HasOnConnect() {
-		slog.Info("Found Lua hook on_connect", "script", scriptFile)
+	if h != nil && h.HasOnConnect() {
+		slog.Info("Enabled on_connect hook for SOCKS5 proxy")
 		opts = append(opts, gosocks5.WithConnectMiddleware(connectMiddleware))
 	}
-	if hookRunner != nil && hookRunner.HasOnPacketWrite() {
-		slog.Info("Found Lua hook on_packet_write", "script", scriptFile)
+	if h != nil && h.HasOnPacketWrite() {
+		slog.Info("Enabled on_packet_write hook for SOCKS5 proxy")
 		opts = append(opts, gosocks5.WithConnectHandle(func(ctx context.Context, writer io.Writer, request *gosocks5.Request) error {
-			return handleConnectWithPacketHook(ctx, writer, request, hookRunner)
+			return handleConnectWithPacketHook(ctx, writer, request, h)
 		}))
 	}
 
