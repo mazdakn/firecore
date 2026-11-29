@@ -5,7 +5,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/mazdakn/firecore/conntrack"
 	"github.com/mazdakn/firecore/packet"
 	"github.com/mazdakn/firecore/proto"
 	"github.com/mazdakn/firecore/set"
@@ -52,9 +51,6 @@ func TestRuleMatchNilPacketReturnsFalse(t *testing.T) {
 	r := mustNew(WithProto(proto.TCP), WithDstPort(80), WithAction(Accept))
 	if r.Match(nil) {
 		t.Error("r.Match(nil) = true; want false")
-	}
-	if r.MatchWithConntrackState(nil, conntrack.StateEstablished) {
-		t.Error("r.MatchWithConntrackState(nil, established) = true; want false")
 	}
 
 	// A nil packet must not satisfy a negated-only condition either
@@ -180,70 +176,6 @@ func TestRuleMatchV6(t *testing.T) {
 				t.Errorf("rule %d should not match, but returned true", i)
 			}
 		})
-	}
-}
-
-func TestRuleConntrackStateMatch(t *testing.T) {
-	pkt := mustNewPacket(t,
-		packet.WithSrcAddr("10.0.0.1"),
-		packet.WithSrcPort(12345),
-		packet.WithDstAddr("1.1.1.1"),
-		packet.WithDstPort(80),
-		packet.WithProto(proto.TCP),
-	)
-	r := mustNew(
-		WithProto(proto.TCP),
-		WithDstPort(80),
-		WithConnState(conntrack.StateEstablished),
-	)
-
-	if !r.MatchWithConntrackState(pkt, conntrack.StateEstablished) {
-		t.Error("r.MatchWithConntrackState(pkt, established) = false; want true")
-	}
-	if r.MatchWithConntrackState(pkt, conntrack.StateNew) {
-		t.Error("r.MatchWithConntrackState(pkt, new) = true; want false")
-	}
-}
-
-func TestWithConnStateInvalidFails(t *testing.T) {
-	r, err := NewRule(WithConnState(conntrack.State("bogus")))
-	if err == nil {
-		t.Fatal("NewRule(WithConnState(bogus)) expected error, got nil")
-	}
-	if r != nil {
-		t.Errorf("expected nil rule, got %v", r)
-	}
-}
-
-func TestWithNotConnStateInvalidFails(t *testing.T) {
-	r, err := NewRule(WithNotConnState(conntrack.State("bogus")))
-	if err == nil {
-		t.Fatal("NewRule(WithNotConnState(bogus)) expected error, got nil")
-	}
-	if r != nil {
-		t.Errorf("expected nil rule, got %v", r)
-	}
-}
-
-func TestRuleNegatedConntrackStateMatch(t *testing.T) {
-	pkt := mustNewPacket(t,
-		packet.WithSrcAddr("10.0.0.1"),
-		packet.WithSrcPort(12345),
-		packet.WithDstAddr("1.1.1.1"),
-		packet.WithDstPort(80),
-		packet.WithProto(proto.TCP),
-	)
-	r := mustNew(
-		WithProto(proto.TCP),
-		WithDstPort(80),
-		WithNotConnState(conntrack.StateEstablished),
-	)
-
-	if !r.MatchWithConntrackState(pkt, conntrack.StateNew) {
-		t.Error("r.MatchWithConntrackState(pkt, new) = false; want true")
-	}
-	if r.MatchWithConntrackState(pkt, conntrack.StateEstablished) {
-		t.Error("r.MatchWithConntrackState(pkt, established) = true; want false")
 	}
 }
 

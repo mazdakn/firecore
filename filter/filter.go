@@ -5,7 +5,6 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/mazdakn/firecore/conntrack"
 	"github.com/mazdakn/firecore/packet"
 )
 
@@ -17,37 +16,14 @@ type Result struct {
 	// Trace lists every rule inspected during evaluation, in the order
 	// evaluated, regardless of whether each one matched.
 	Trace []*Rule
-	// ConnState is the connection state the packet was classified as by
-	// the engine's conntrack tracker, or empty ("") if conntrack is disabled.
-	ConnState conntrack.State
-}
-
-type Option func(*Engine) error
-
-func WithConntrack() Option {
-	return func(e *Engine) error {
-		e.tracker = conntrack.NewTracker()
-		return nil
-	}
 }
 
 type Engine struct {
 	Rules []*Rule
-
-	tracker *conntrack.Tracker
 }
 
-func New(opts ...Option) (*Engine, error) {
-	engine := &Engine{}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, fmt.Errorf("engine option must not be nil")
-		}
-		if err := opt(engine); err != nil {
-			return nil, err
-		}
-	}
-	return engine, nil
+func New() *Engine {
+	return &Engine{}
 }
 
 // AddRule inserts r into the engine, maintaining ascending order by Rule.Order.
@@ -78,20 +54,12 @@ func (e *Engine) Evaluate(pkt *packet.Packet) (*Result, error) {
 	}
 
 	result := &Result{}
-	state := conntrack.StateNew
-	if e.tracker != nil {
-		state = e.tracker.Lookup(pkt)
-		result.ConnState = state
-	}
 	for _, r := range e.Rules {
 		result.Trace = append(result.Trace, r)
-		if r.match(pkt, state) && (r.Action == Accept || r.Action == Drop) {
+		if r.match(pkt) && (r.Action == Accept || r.Action == Drop) {
 			result.Verdict = r.Action
 			break
 		}
-	}
-	if e.tracker != nil && result.Verdict == Accept {
-		e.tracker.CommitAccepted(pkt)
 	}
 
 	return result, nil

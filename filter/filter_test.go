@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/mazdakn/firecore/conntrack"
 	"github.com/mazdakn/firecore/packet"
 	"github.com/mazdakn/firecore/proto"
 )
@@ -30,55 +29,18 @@ func newRule(opts ...RuleOption) *Rule {
 	return r
 }
 
-func newEngine(opts ...Option) *Engine {
-	e, err := New(opts...)
-	if err != nil {
-		panic(fmt.Sprintf("New: %v", err))
-	}
-	return e
-}
-
 func TestNew(t *testing.T) {
-	engine, err := New()
-	if err != nil {
-		t.Fatalf("New() unexpected error: %v", err)
-	}
+	engine := New()
 	if engine == nil {
 		t.Fatal("New() returned nil engine")
 	}
 	if engine.Rules != nil {
 		t.Errorf("engine.Rules = %v; want nil", engine.Rules)
 	}
-	if engine.tracker != nil {
-		t.Errorf("engine.tracker = %v; want nil", engine.tracker)
-	}
-}
-
-func TestNewAppliesOptions(t *testing.T) {
-	engine, err := New(WithConntrack())
-	if err != nil {
-		t.Fatalf("New(WithConntrack()) unexpected error: %v", err)
-	}
-	if engine.Rules != nil {
-		t.Errorf("engine.Rules = %v; want nil", engine.Rules)
-	}
-	if engine.tracker == nil {
-		t.Errorf("engine.tracker = nil; want non-nil")
-	}
-}
-
-func TestNewNilOptionFails(t *testing.T) {
-	engine, err := New(nil)
-	if err == nil {
-		t.Fatal("New(nil) expected error, got nil")
-	}
-	if engine != nil {
-		t.Errorf("New(nil) expected nil engine, got %v", engine)
-	}
 }
 
 func TestAddRuleSortAscending(t *testing.T) {
-	engine := newEngine()
+	engine := New()
 
 	rule1 := newRule(WithName("rule1"), WithOrder(10), WithAction(Accept))
 	rule2 := newRule(WithName("rule2"), WithOrder(30), WithAction(Accept))
@@ -109,7 +71,7 @@ func TestAddRuleSortAscending(t *testing.T) {
 }
 
 func TestAddRuleSortStableForEqualOrders(t *testing.T) {
-	engine := newEngine()
+	engine := New()
 
 	rule1 := newRule(WithName("rule1"), WithAction(Accept))
 	rule2 := newRule(WithName("rule2"), WithAction(Drop))
@@ -140,14 +102,14 @@ func TestAddRuleSortStableForEqualOrders(t *testing.T) {
 }
 
 func TestAddRuleNilFails(t *testing.T) {
-	engine := newEngine()
+	engine := New()
 	if err := engine.AddRule(nil); err == nil {
 		t.Fatal("AddRule(nil) expected error, got nil")
 	}
 }
 
 func TestAddRuleDuplicateNameFails(t *testing.T) {
-	engine := newEngine()
+	engine := New()
 	rule1 := newRule(WithName("dup"), WithAction(Accept))
 	rule2 := newRule(WithName("dup"), WithAction(Drop))
 
@@ -163,7 +125,7 @@ func TestAddRuleDuplicateNameFails(t *testing.T) {
 }
 
 func TestAddRuleAllowsRepeatedAnonymousRules(t *testing.T) {
-	engine := newEngine()
+	engine := New()
 	rule1 := newRule(WithAction(Accept))
 	rule2 := newRule(WithAction(Drop))
 
@@ -179,7 +141,7 @@ func TestAddRuleAllowsRepeatedAnonymousRules(t *testing.T) {
 }
 
 func TestEvaluateNilPacketFails(t *testing.T) {
-	engine := newEngine()
+	engine := New()
 	result, err := engine.Evaluate(nil)
 	if err == nil {
 		t.Fatal("Evaluate(nil) expected error, got nil")
@@ -190,7 +152,7 @@ func TestEvaluateNilPacketFails(t *testing.T) {
 }
 
 func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
-	engine := newEngine()
+	engine := New()
 
 	highOrderDrop := newRule(WithName("high-drop"), WithOrder(100), WithAction(Drop),
 		WithProto(proto.TCP), WithDstPort(80))
@@ -221,127 +183,8 @@ func TestEvaluateUsesAscendingRuleOrder(t *testing.T) {
 	}
 }
 
-func TestEvaluateTracksEstablishedFlows(t *testing.T) {
-	engine := newEngine(WithConntrack())
-	if err := engine.AddRule(newRule(
-		WithName("allow-new-http"),
-		WithConnState(conntrack.StateNew),
-		WithDstPort(80),
-		WithProto(proto.TCP),
-		WithAction(Accept),
-	)); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-	if err := engine.AddRule(newRule(
-		WithName("allow-established"),
-		WithConnState(conntrack.StateEstablished),
-		WithProto(proto.TCP),
-		WithAction(Accept),
-	)); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-
-	request := mustNewPacket(t,
-		packet.WithName("request"),
-		packet.WithSrcAddr("10.0.0.1"),
-		packet.WithDstAddr("1.1.1.1"),
-		packet.WithProto(proto.TCP),
-		packet.WithSrcPort(12345),
-		packet.WithDstPort(80),
-	)
-	reply := mustNewPacket(t,
-		packet.WithName("reply"),
-		packet.WithSrcAddr("1.1.1.1"),
-		packet.WithDstAddr("10.0.0.1"),
-		packet.WithProto(proto.TCP),
-		packet.WithSrcPort(80),
-		packet.WithDstPort(12345),
-	)
-
-	requestResult, err := engine.Evaluate(request)
-	if err != nil {
-		t.Fatalf("Evaluate(request) unexpected error: %v", err)
-	}
-	replyResult, err := engine.Evaluate(reply)
-	if err != nil {
-		t.Fatalf("Evaluate(reply) unexpected error: %v", err)
-	}
-
-	if requestResult.ConnState != conntrack.StateNew {
-		t.Errorf("requestResult.ConnState = %v; want %v", requestResult.ConnState, conntrack.StateNew)
-	}
-	expectMatchResult(t, requestResult, Accept, "allow-new-http")
-
-	if replyResult.ConnState != conntrack.StateEstablished {
-		t.Errorf("replyResult.ConnState = %v; want %v", replyResult.ConnState, conntrack.StateEstablished)
-	}
-	expectMatchResult(t, replyResult, Accept, "allow-established")
-}
-
-func TestEvaluateWithoutConntrackDisablesStatefulMatching(t *testing.T) {
-	engine := newEngine()
-	if err := engine.AddRule(newRule(
-		WithName("allow-new-http"),
-		WithConnState(conntrack.StateNew),
-		WithDstPort(80),
-		WithProto(proto.TCP),
-		WithAction(Accept),
-	)); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-	if err := engine.AddRule(newRule(
-		WithName("allow-established"),
-		WithConnState(conntrack.StateEstablished),
-		WithProto(proto.TCP),
-		WithAction(Accept),
-	)); err != nil {
-		t.Fatalf("AddRule unexpected error: %v", err)
-	}
-
-	request := mustNewPacket(t,
-		packet.WithName("request"),
-		packet.WithSrcAddr("10.0.0.1"),
-		packet.WithDstAddr("1.1.1.1"),
-		packet.WithProto(proto.TCP),
-		packet.WithSrcPort(12345),
-		packet.WithDstPort(80),
-	)
-	reply := mustNewPacket(t,
-		packet.WithName("reply"),
-		packet.WithSrcAddr("1.1.1.1"),
-		packet.WithDstAddr("10.0.0.1"),
-		packet.WithProto(proto.TCP),
-		packet.WithSrcPort(80),
-		packet.WithDstPort(12345),
-	)
-
-	requestResult, err := engine.Evaluate(request)
-	if err != nil {
-		t.Fatalf("Evaluate(request) unexpected error: %v", err)
-	}
-	replyResult, err := engine.Evaluate(reply)
-	if err != nil {
-		t.Fatalf("Evaluate(reply) unexpected error: %v", err)
-	}
-
-	if requestResult.ConnState != "" {
-		t.Errorf("requestResult.ConnState = %q; want empty", requestResult.ConnState)
-	}
-	expectMatchResult(t, requestResult, Accept, "allow-new-http")
-
-	if replyResult.ConnState != "" {
-		t.Errorf("replyResult.ConnState = %q; want empty", replyResult.ConnState)
-	}
-	if replyResult.Verdict != Undecided {
-		t.Errorf("replyResult.Verdict = %v; want %v", replyResult.Verdict, Undecided)
-	}
-	if len(replyResult.Trace) != 2 {
-		t.Fatalf("len(replyResult.Trace) = %d; want 2", len(replyResult.Trace))
-	}
-}
-
 func TestEvaluateUndecidedWhenNoRuleMatches(t *testing.T) {
-	engine := newEngine()
+	engine := New()
 	if err := engine.AddRule(newRule(
 		WithName("allow-https"),
 		WithProto(proto.TCP),
@@ -370,7 +213,7 @@ func TestEvaluateUndecidedWhenNoRuleMatches(t *testing.T) {
 }
 
 func TestEvaluateEmptyEngineReturnsUndecided(t *testing.T) {
-	engine := newEngine()
+	engine := New()
 	pkt := mustNewPacket(t, packet.WithSrcAddr("10.0.0.1"), packet.WithDstAddr("1.1.1.1"))
 	result, err := engine.Evaluate(pkt)
 	if err != nil {

@@ -3,7 +3,6 @@ package filter_test
 import (
 	"testing"
 
-	"github.com/mazdakn/firecore/conntrack"
 	"github.com/mazdakn/firecore/filter"
 	"github.com/mazdakn/firecore/packet"
 	"github.com/mazdakn/firecore/port"
@@ -44,16 +43,6 @@ func mustParseProto(t *testing.T, raw string) proto.Proto {
 	return p
 }
 
-func mustParseConnState(t *testing.T, raw string) conntrack.State {
-	t.Helper()
-
-	state, err := conntrack.ParseState(raw)
-	if err != nil {
-		t.Fatalf("parse conntrack state %q: %v", raw, err)
-	}
-	return state
-}
-
 func mustParsePort(t *testing.T, raw string) port.Port {
 	t.Helper()
 
@@ -81,21 +70,11 @@ func mustNewPacket(t testing.TB, opts ...packet.Option) *packet.Packet {
 	return pkt
 }
 
-func newEngine(t testing.TB, opts ...filter.Option) *filter.Engine {
-	t.Helper()
-	e, err := filter.New(opts...)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	return e
-}
-
-func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
+func TestPolicyAcrossPublicPackages(t *testing.T) {
 	accept := mustParseAction(t, "accept")
 	drop := mustParseAction(t, "drop")
 	tcp := mustParseProto(t, "tcp")
 	udp := mustParseProto(t, "udp")
-	stateEstablished := mustParseConnState(t, "established")
 	https := mustParsePort(t, "https")
 
 	adminSources := set.NewIPSet()
@@ -110,16 +89,6 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 
 	dnsTargets := set.NewIPPortSet()
 	mustAddToSet(t, dnsTargets.Add("8.8.8.8,53"))
-
-	allowEstablished, err := filter.NewRule(
-		filter.WithName("allow-established"),
-		filter.WithConnState(stateEstablished),
-		filter.WithProto(tcp),
-		filter.WithAction(accept),
-	)
-	if err != nil {
-		t.Fatalf("NewRule unexpected error: %v", err)
-	}
 
 	allowAdminWeb, err := filter.NewRule(
 		filter.WithName("allow-admin-web"),
@@ -151,8 +120,8 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	engine := newEngine(t, filter.WithConntrack())
-	for _, r := range []*filter.Rule{allowEstablished, allowAdminWeb, allowDNS, dropAll} {
+	engine := filter.New()
+	for _, r := range []*filter.Rule{allowAdminWeb, allowDNS, dropAll} {
 		if err := engine.AddRule(r); err != nil {
 			t.Fatalf("AddRule(%s) unexpected error: %v", r.Name, err)
 		}
@@ -166,15 +135,6 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 		packet.WithProto(tcp),
 		packet.WithSrcPort(42424),
 		packet.WithDstPort(https.Resolve()),
-	)
-	reply := mustNewPacket(t,
-		packet.WithName("admin-reply"),
-		packet.WithSrcAddr("172.16.0.10"),
-		packet.WithDstAddr("10.1.2.3"),
-		packet.WithEgressIface("mgmt0"),
-		packet.WithProto(tcp),
-		packet.WithSrcPort(https.Resolve()),
-		packet.WithDstPort(42424),
 	)
 	dnsQuery := mustNewPacket(t,
 		packet.WithName("dns-query"),
@@ -198,10 +158,6 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Evaluate(request) unexpected error: %v", err)
 	}
-	replyResult, err := engine.Evaluate(reply)
-	if err != nil {
-		t.Fatalf("Evaluate(reply) unexpected error: %v", err)
-	}
 	dnsQueryResult, err := engine.Evaluate(dnsQuery)
 	if err != nil {
 		t.Fatalf("Evaluate(dnsQuery) unexpected error: %v", err)
@@ -211,55 +167,23 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 		t.Fatalf("Evaluate(outsider) unexpected error: %v", err)
 	}
 
-	if requestResult.ConnState != conntrack.StateNew {
-		t.Errorf("requestResult.ConnState = %v; want %v", requestResult.ConnState, conntrack.StateNew)
-	}
 	expectMatchResult(t, requestResult, accept, "allow-admin-web")
-	if len(requestResult.Trace) != 2 {
-		t.Fatalf("len(requestResult.Trace) = %d; want 2", len(requestResult.Trace))
-	}
-	if requestResult.Trace[0].Name != "allow-established" {
-		t.Errorf("requestResult.Trace[0].Name = %q; want allow-established", requestResult.Trace[0].Name)
-	}
-	if requestResult.Trace[1].Name != "allow-admin-web" {
-		t.Errorf("requestResult.Trace[1].Name = %q; want allow-admin-web", requestResult.Trace[1].Name)
+	if len(requestResult.Trace) != 1 {
+		t.Fatalf("len(requestResult.Trace) = %d; want 1", len(requestResult.Trace))
 	}
 
-	if replyResult.ConnState != stateEstablished {
-		t.Errorf("replyResult.ConnState = %v; want %v", replyResult.ConnState, stateEstablished)
-	}
-	expectMatchResult(t, replyResult, accept, "allow-established")
-	if len(replyResult.Trace) != 1 {
-		t.Fatalf("len(replyResult.Trace) = %d; want 1", len(replyResult.Trace))
-	}
-	if replyResult.Trace[0].Name != "allow-established" {
-		t.Errorf("replyResult.Trace[0].Name = %q; want allow-established", replyResult.Trace[0].Name)
-	}
-
-	if dnsQueryResult.ConnState != conntrack.StateNew {
-		t.Errorf("dnsQueryResult.ConnState = %v; want %v", dnsQueryResult.ConnState, conntrack.StateNew)
-	}
 	expectMatchResult(t, dnsQueryResult, accept, "allow-public-dns")
-	if len(dnsQueryResult.Trace) != 3 {
-		t.Fatalf("len(dnsQueryResult.Trace) = %d; want 3", len(dnsQueryResult.Trace))
-	}
-	if dnsQueryResult.Trace[2].Name != "allow-public-dns" {
-		t.Errorf("dnsQueryResult.Trace[2].Name = %q; want allow-public-dns", dnsQueryResult.Trace[2].Name)
+	if len(dnsQueryResult.Trace) != 2 {
+		t.Fatalf("len(dnsQueryResult.Trace) = %d; want 2", len(dnsQueryResult.Trace))
 	}
 
 	expectMatchResult(t, outsiderResult, drop, "drop-all")
-	if len(outsiderResult.Trace) != 4 {
-		t.Fatalf("len(outsiderResult.Trace) = %d; want 4", len(outsiderResult.Trace))
-	}
-	if outsiderResult.Trace[3].Name != "drop-all" {
-		t.Errorf("outsiderResult.Trace[3].Name = %q; want drop-all", outsiderResult.Trace[3].Name)
+	if len(outsiderResult.Trace) != 3 {
+		t.Fatalf("len(outsiderResult.Trace) = %d; want 3", len(outsiderResult.Trace))
 	}
 
 	if got := allowAdminWeb.PacketCount(); got != 1 {
 		t.Errorf("allowAdminWeb.PacketCount() = %d; want 1", got)
-	}
-	if got := allowEstablished.PacketCount(); got != 1 {
-		t.Errorf("allowEstablished.PacketCount() = %d; want 1", got)
 	}
 	if got := allowDNS.PacketCount(); got != 1 {
 		t.Errorf("allowDNS.PacketCount() = %d; want 1", got)
@@ -303,7 +227,7 @@ func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 		t.Fatalf("NewRule unexpected error: %v", err)
 	}
 
-	engine := newEngine(t)
+	engine := filter.New()
 	if err := engine.AddRule(dropApp); err != nil {
 		t.Fatalf("AddRule(dropApp) unexpected error: %v", err)
 	}

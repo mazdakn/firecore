@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/mazdakn/firecore/conntrack"
 	"github.com/mazdakn/firecore/packet"
 	"github.com/mazdakn/firecore/proto"
 	"github.com/mazdakn/firecore/set"
@@ -136,49 +135,6 @@ func WithAction(action Action) RuleOption {
 		r.Action = action
 		return nil
 	}
-}
-
-type connStateMask uint8
-
-const (
-	connStateNewMask connStateMask = 1 << iota
-	connStateEstablishedMask
-)
-
-func connStateBit(state conntrack.State) (connStateMask, error) {
-	parsed, err := conntrack.ParseState(string(state))
-	if err != nil {
-		return 0, err
-	}
-	switch parsed {
-	case conntrack.StateNew:
-		return connStateNewMask, nil
-	default:
-		return connStateEstablishedMask, nil
-	}
-}
-
-func withConnState(state conntrack.State, negate bool) RuleOption {
-	return func(r *Rule) error {
-		bit, err := connStateBit(state)
-		if err != nil {
-			return err
-		}
-		if negate {
-			r.notConnStates |= bit
-		} else {
-			r.connStates |= bit
-		}
-		return nil
-	}
-}
-
-func WithConnState(state conntrack.State) RuleOption {
-	return withConnState(state, false)
-}
-
-func WithNotConnState(state conntrack.State) RuleOption {
-	return withConnState(state, true)
 }
 
 func WithName(name string) RuleOption {
@@ -337,35 +293,26 @@ type Rule struct {
 	Order  uint64
 	Action Action
 
-	protos        *set.ProtoSet
-	notProtos     *set.ProtoSet
-	src           *endpointFilter
-	notSrc        *endpointFilter
-	dst           *endpointFilter
-	notDst        *endpointFilter
-	connStates    connStateMask
-	notConnStates connStateMask
-	payload       *regexp.Regexp
+	protos    *set.ProtoSet
+	notProtos *set.ProtoSet
+	src       *endpointFilter
+	notSrc    *endpointFilter
+	dst       *endpointFilter
+	notDst    *endpointFilter
+	payload   *regexp.Regexp
 
 	packetCount atomic.Uint64
 	byteCount   atomic.Uint64
 }
 
 func (r *Rule) Match(pkt *packet.Packet) bool {
-	return r.MatchWithConntrackState(pkt, conntrack.StateNew)
-}
-
-func (r *Rule) MatchWithConntrackState(pkt *packet.Packet, state conntrack.State) bool {
 	if pkt == nil {
 		return false
 	}
-	if state == "" {
-		state = conntrack.StateNew
-	}
-	return r.match(pkt, state)
+	return r.match(pkt)
 }
 
-func (r *Rule) match(pkt *packet.Packet, state conntrack.State) bool {
+func (r *Rule) match(pkt *packet.Packet) bool {
 	if r.protos != nil && !r.protos.Match(pkt.Proto) {
 		return false
 	}
@@ -383,21 +330,6 @@ func (r *Rule) match(pkt *packet.Packet, state conntrack.State) bool {
 	}
 	if !r.notDst.match(pkt.Dst, pkt.EgressIface, true) {
 		return false
-	}
-	if r.connStates|r.notConnStates != 0 {
-		var bit connStateMask
-		switch state {
-		case conntrack.StateNew:
-			bit = connStateNewMask
-		case conntrack.StateEstablished:
-			bit = connStateEstablishedMask
-		}
-		if r.connStates != 0 && r.connStates&bit == 0 {
-			return false
-		}
-		if r.notConnStates&bit != 0 {
-			return false
-		}
 	}
 	if r.payload != nil && !r.payload.Match(pkt.Payload) {
 		return false

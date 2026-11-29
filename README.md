@@ -1,7 +1,7 @@
 firecore
 ========
 
-firecore is a reusable Go library for firewall-style packet filtering. It evaluates packets against an ordered list of **rules** with `accept`/`drop` actions, connection-state tracking for new vs. established flows, per-rule packet and byte counters, and a full trace of every rule a packet touched.
+firecore is a reusable Go library for firewall-style packet filtering. It provides stateless packet filtering against an ordered list of **rules** with `accept`/`drop` actions, per-rule packet and byte counters, a full trace of every rule a packet touched, and an independent connection-tracking package for new vs. established flows.
 
 ## Install
 
@@ -35,10 +35,7 @@ func main() {
 		panic(err)
 	}
 
-	engine, err := filter.New()
-	if err != nil {
-		panic(err)
-	}
+	engine := filter.New()
 	if err := engine.AddRule(allowHTTP); err != nil {
 		panic(err)
 	}
