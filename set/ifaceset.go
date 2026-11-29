@@ -21,19 +21,14 @@ func NewIfaceSet() *IfaceSet {
 	return &IfaceSet{*newSet[string]()}
 }
 
-// Add inserts a value into the set. v must be a non-empty string interface
-// name of at most maxIfaceNameLen bytes, containing no '/' or whitespace.
-func (s *IfaceSet) Add(v any) error {
-	switch val := v.(type) {
-	case string:
-		if err := validateIfaceName(val); err != nil {
-			return err
-		}
-		s.set.Add(val)
-		return nil
-	default:
-		return fmt.Errorf("IfaceSet.Add: unsupported type %T", v)
+// Add inserts an interface name into the set. iface must be non-empty, at most
+// maxIfaceNameLen bytes, and contain no '/' or whitespace.
+func (s *IfaceSet) Add(iface string) error {
+	if err := validateIfaceName(iface); err != nil {
+		return err
 	}
+	s.set.Add(iface)
+	return nil
 }
 
 func validateIfaceName(name string) error {
@@ -52,15 +47,9 @@ func validateIfaceName(name string) error {
 	return nil
 }
 
-// Delete removes a value from the set. v must be a string interface name.
-func (s *IfaceSet) Delete(v any) error {
-	switch val := v.(type) {
-	case string:
-		s.set.Delete(val)
-		return nil
-	default:
-		return fmt.Errorf("IfaceSet.Delete: unsupported type %T", v)
-	}
+// Delete removes iface from the set.
+func (s *IfaceSet) Delete(iface string) {
+	s.set.Delete(iface)
 }
 
 // Match reports whether iface is present in the set.

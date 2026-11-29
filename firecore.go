@@ -80,11 +80,7 @@ func (e *Engine) Evaluate(pkt *packet.Packet) (*Result, error) {
 	result := &Result{}
 	state := conntrack.StateNew
 	if e.tracker != nil {
-		lookedUp, err := e.tracker.Lookup(pkt)
-		if err != nil {
-			return nil, fmt.Errorf("evaluate: %w", err)
-		}
-		state = lookedUp
+		state = e.tracker.Lookup(pkt)
 		result.ConnState = state
 	}
 	for _, r := range e.Rules {
@@ -95,9 +91,7 @@ func (e *Engine) Evaluate(pkt *packet.Packet) (*Result, error) {
 		}
 	}
 	if e.tracker != nil && result.Verdict == Accept {
-		if err := e.tracker.CommitAccepted(pkt); err != nil {
-			return nil, fmt.Errorf("evaluate: %w", err)
-		}
+		e.tracker.CommitAccepted(pkt)
 	}
 
 	return result, nil

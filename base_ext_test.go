@@ -64,11 +64,11 @@ func mustParsePort(t *testing.T, raw string) port.Port {
 	return p
 }
 
-func mustAddToSet(t *testing.T, s interface{ Add(any) error }, value any) {
+func mustAddToSet(t *testing.T, err error) {
 	t.Helper()
 
-	if err := s.Add(value); err != nil {
-		t.Fatalf("add %v to set: %v", value, err)
+	if err != nil {
+		t.Fatalf("add to set: %v", err)
 	}
 }
 
@@ -99,17 +99,17 @@ func TestStatefulPolicyAcrossPublicPackages(t *testing.T) {
 	https := mustParsePort(t, "https")
 
 	adminSources := set.NewIPSet()
-	mustAddToSet(t, adminSources, "10.0.0.0/8")
+	mustAddToSet(t, adminSources.Add("10.0.0.0/8"))
 
 	mgmtIfaces := set.NewIfaceSet()
-	mustAddToSet(t, mgmtIfaces, "mgmt0")
+	mustAddToSet(t, mgmtIfaces.Add("mgmt0"))
 
 	webPorts := set.NewPortSet()
-	mustAddToSet(t, webPorts, "http")
-	mustAddToSet(t, webPorts, https)
+	mustAddToSet(t, webPorts.Add("http"))
+	mustAddToSet(t, webPorts.Add(https))
 
 	dnsTargets := set.NewIPPortSet()
-	mustAddToSet(t, dnsTargets, "8.8.8.8,53")
+	mustAddToSet(t, dnsTargets.Add("8.8.8.8,53"))
 
 	allowEstablished, err := firecore.NewRule(
 		firecore.WithName("allow-established"),
@@ -276,7 +276,7 @@ func TestOrderedRulesAndUndecidedVerdict(t *testing.T) {
 	appPort := mustParsePort(t, "8080")
 
 	trustedSources := set.NewIPSet()
-	mustAddToSet(t, trustedSources, "192.0.2.0/24")
+	mustAddToSet(t, trustedSources.Add("192.0.2.0/24"))
 
 	// Add higher-order drop rule before lower-order accept rule to verify
 	// Engine.AddRule sorts rules by ascending Order.

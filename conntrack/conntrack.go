@@ -49,23 +49,23 @@ func NewTracker() *Tracker {
 	}
 }
 
-func (t *Tracker) Lookup(pkt *packet.Packet) (State, error) {
+func (t *Tracker) Lookup(pkt *packet.Packet) State {
 	if pkt == nil {
-		return "", fmt.Errorf("conntrack.Lookup: nil packet")
+		return StateNew
 	}
 	k := keyFromPacket(pkt)
 	t.mu.RLock()
 	_, ok := t.entries[k]
 	t.mu.RUnlock()
 	if ok {
-		return StateEstablished, nil
+		return StateEstablished
 	}
-	return StateNew, nil
+	return StateNew
 }
 
-func (t *Tracker) CommitAccepted(pkt *packet.Packet) error {
+func (t *Tracker) CommitAccepted(pkt *packet.Packet) {
 	if pkt == nil {
-		return fmt.Errorf("conntrack.CommitAccepted: nil packet")
+		return
 	}
 	forward := keyFromPacket(pkt)
 	reverse := reverseKeyFromPacket(pkt)
@@ -73,7 +73,6 @@ func (t *Tracker) CommitAccepted(pkt *packet.Packet) error {
 	t.entries[forward] = struct{}{}
 	t.entries[reverse] = struct{}{}
 	t.mu.Unlock()
-	return nil
 }
 
 func keyFromPacket(pkt *packet.Packet) key {

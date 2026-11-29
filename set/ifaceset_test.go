@@ -18,13 +18,6 @@ func TestIfaceSetAdd(t *testing.T) {
 	}
 }
 
-func TestIfaceSetAddUnsupportedType(t *testing.T) {
-	s := NewIfaceSet()
-	if err := s.Add(42); err == nil {
-		t.Fatal("s.Add(42) expected error, got nil")
-	}
-}
-
 func TestIfaceSetDelete(t *testing.T) {
 	s := NewIfaceSet()
 	if err := s.Add("eth0"); err != nil {
@@ -37,21 +30,12 @@ func TestIfaceSetDelete(t *testing.T) {
 		t.Errorf("s.Match(eth0) = false; want true")
 	}
 
-	if err := s.Delete("eth0"); err != nil {
-		t.Fatalf("s.Delete(eth0) unexpected error: %v", err)
-	}
+	s.Delete("eth0")
 	if s.Match("eth0") {
 		t.Errorf("s.Match(eth0) = true; want false after delete")
 	}
 	if !s.Match("eth1") {
 		t.Errorf("s.Match(eth1) = false; want true")
-	}
-}
-
-func TestIfaceSetDeleteUnsupportedType(t *testing.T) {
-	s := NewIfaceSet()
-	if err := s.Delete(42); err == nil {
-		t.Fatal("s.Delete(42) expected error, got nil")
 	}
 }
 

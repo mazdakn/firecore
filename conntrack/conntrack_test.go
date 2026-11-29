@@ -57,54 +57,31 @@ func TestTrackerLookupAndCommitAccepted(t *testing.T) {
 		packet.WithProto(proto.TCP),
 	)
 
-	state, err := tracker.Lookup(request)
-	if err != nil {
-		t.Fatalf("tracker.Lookup(request) unexpected error: %v", err)
+	if state := tracker.Lookup(request); state != StateNew {
+		t.Errorf("state = %v; want %v", state, StateNew)
 	}
-	if state != StateNew {
+	if state := tracker.Lookup(reply); state != StateNew {
 		t.Errorf("state = %v; want %v", state, StateNew)
 	}
 
-	state, err = tracker.Lookup(reply)
-	if err != nil {
-		t.Fatalf("tracker.Lookup(reply) unexpected error: %v", err)
-	}
-	if state != StateNew {
-		t.Errorf("state = %v; want %v", state, StateNew)
-	}
+	tracker.CommitAccepted(request)
 
-	if err := tracker.CommitAccepted(request); err != nil {
-		t.Fatalf("tracker.CommitAccepted(request) unexpected error: %v", err)
-	}
-
-	state, err = tracker.Lookup(request)
-	if err != nil {
-		t.Fatalf("tracker.Lookup(request) unexpected error: %v", err)
-	}
-	if state != StateEstablished {
+	if state := tracker.Lookup(request); state != StateEstablished {
 		t.Errorf("state = %v; want %v", state, StateEstablished)
 	}
-
-	state, err = tracker.Lookup(reply)
-	if err != nil {
-		t.Fatalf("tracker.Lookup(reply) unexpected error: %v", err)
-	}
-	if state != StateEstablished {
+	if state := tracker.Lookup(reply); state != StateEstablished {
 		t.Errorf("state = %v; want %v", state, StateEstablished)
 	}
 }
 
-func TestTrackerLookupReturnsErrorForNilPacket(t *testing.T) {
+func TestTrackerNilPacket(t *testing.T) {
 	tracker := NewTracker()
-	if _, err := tracker.Lookup(nil); err == nil {
-		t.Fatal("tracker.Lookup(nil) expected error, got nil")
+	if state := tracker.Lookup(nil); state != StateNew {
+		t.Errorf("tracker.Lookup(nil) = %v; want %v", state, StateNew)
 	}
-}
-
-func TestTrackerCommitAcceptedReturnsErrorForNilPacket(t *testing.T) {
-	tracker := NewTracker()
-	if err := tracker.CommitAccepted(nil); err == nil {
-		t.Fatal("tracker.CommitAccepted(nil) expected error, got nil")
+	tracker.CommitAccepted(nil)
+	if len(tracker.entries) != 0 {
+		t.Errorf("len(tracker.entries) = %d; want 0", len(tracker.entries))
 	}
 }
 
@@ -124,18 +101,14 @@ func TestTrackerConcurrentAccess(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 100 {
-				_, _ = tracker.Lookup(pkt)
-				_ = tracker.CommitAccepted(pkt)
+				_ = tracker.Lookup(pkt)
+				tracker.CommitAccepted(pkt)
 			}
 		}()
 	}
 	wg.Wait()
 
-	state, err := tracker.Lookup(pkt)
-	if err != nil {
-		t.Fatalf("tracker.Lookup(pkt) unexpected error: %v", err)
-	}
-	if state != StateEstablished {
+	if state := tracker.Lookup(pkt); state != StateEstablished {
 		t.Errorf("state = %v; want %v", state, StateEstablished)
 	}
 }
@@ -149,11 +122,11 @@ func BenchmarkTrackerLookup(b *testing.B) {
 		packet.WithDstPort(80),
 		packet.WithProto(proto.TCP),
 	)
-	_ = tracker.CommitAccepted(pkt)
+	tracker.CommitAccepted(pkt)
 
 	b.ResetTimer()
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _ = tracker.Lookup(pkt)
+		_ = tracker.Lookup(pkt)
 	}
 }

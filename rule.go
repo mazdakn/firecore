@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
-	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -96,20 +95,17 @@ func (f *endpointFilter) match(ap netip.AddrPort, iface string, negate bool) boo
 	return true
 }
 
-func addToSet[S interface {
-	comparable
-	Add(any) error
-}](slot *S, newSet func() S, val any) error {
+func addToSet[S comparable](slot *S, newSet func() S, add func(S) error) error {
 	var zero S
 	if *slot == zero {
 		s := newSet()
-		if err := s.Add(val); err != nil {
+		if err := add(s); err != nil {
 			return err
 		}
 		*slot = s
 		return nil
 	}
-	return (*slot).Add(val)
+	return add(*slot)
 }
 
 type RuleOption func(*Rule) error
@@ -142,16 +138,36 @@ func WithAction(action Action) RuleOption {
 	}
 }
 
+type connStateMask uint8
+
+const (
+	connStateNewMask connStateMask = 1 << iota
+	connStateEstablishedMask
+)
+
+func connStateBit(state conntrack.State) (connStateMask, error) {
+	parsed, err := conntrack.ParseState(string(state))
+	if err != nil {
+		return 0, err
+	}
+	switch parsed {
+	case conntrack.StateNew:
+		return connStateNewMask, nil
+	default:
+		return connStateEstablishedMask, nil
+	}
+}
+
 func withConnState(state conntrack.State, negate bool) RuleOption {
 	return func(r *Rule) error {
-		parsed, err := conntrack.ParseState(string(state))
+		bit, err := connStateBit(state)
 		if err != nil {
 			return err
 		}
 		if negate {
-			r.notConnStates = append(r.notConnStates, parsed)
+			r.notConnStates |= bit
 		} else {
-			r.connStates = append(r.connStates, parsed)
+			r.connStates |= bit
 		}
 		return nil
 	}
@@ -201,7 +217,7 @@ func withProto(p proto.Proto, negate bool) RuleOption {
 		if negate {
 			slot = &r.notProtos
 		}
-		if err := addToSet(slot, set.NewProtoSet, p); err != nil {
+		if err := addToSet(slot, set.NewProtoSet, func(s *set.ProtoSet) error { return s.Add(p) }); err != nil {
 			return fmt.Errorf("invalid protocol %v", p)
 		}
 		return nil
@@ -255,7 +271,7 @@ func WithNotDstSet(s set.EndpointSet) RuleOption {
 
 func withPort(port uint16, dst, negate bool) RuleOption {
 	return func(r *Rule) error {
-		return addToSet(&r.endpoint(dst, negate).ports, set.NewPortSet, port)
+		return addToSet(&r.endpoint(dst, negate).ports, set.NewPortSet, func(s *set.PortSet) error { return s.Add(port) })
 	}
 }
 
@@ -268,7 +284,7 @@ func WithNotDstPort(port uint16) RuleOption { return withPort(port, true, true) 
 
 func withNet(cidr string, dst, negate bool) RuleOption {
 	return func(r *Rule) error {
-		return addToSet(&r.endpoint(dst, negate).ips, set.NewIPSet, cidr)
+		return addToSet(&r.endpoint(dst, negate).ips, set.NewIPSet, func(s *set.IPSet) error { return s.Add(cidr) })
 	}
 }
 
@@ -281,7 +297,7 @@ func WithNotDstNet(cidr string) RuleOption { return withNet(cidr, true, true) }
 
 func withAddrPort(addrPort string, dst, negate bool) RuleOption {
 	return func(r *Rule) error {
-		return addToSet(&r.endpoint(dst, negate).ipPorts, set.NewIPPortSet, addrPort)
+		return addToSet(&r.endpoint(dst, negate).ipPorts, set.NewIPPortSet, func(s *set.IPPortSet) error { return s.Add(addrPort) })
 	}
 }
 
@@ -294,7 +310,7 @@ func WithNotDstAddrPort(addrPort string) RuleOption { return withAddrPort(addrPo
 
 func withIface(iface string, dst, negate bool) RuleOption {
 	return func(r *Rule) error {
-		return addToSet(&r.endpoint(dst, negate).ifaces, set.NewIfaceSet, iface)
+		return addToSet(&r.endpoint(dst, negate).ifaces, set.NewIfaceSet, func(s *set.IfaceSet) error { return s.Add(iface) })
 	}
 }
 
@@ -327,8 +343,8 @@ type Rule struct {
 	notSrc        *endpointFilter
 	dst           *endpointFilter
 	notDst        *endpointFilter
-	connStates    []conntrack.State
-	notConnStates []conntrack.State
+	connStates    connStateMask
+	notConnStates connStateMask
 	payload       *regexp.Regexp
 
 	packetCount atomic.Uint64
@@ -368,11 +384,20 @@ func (r *Rule) match(pkt *packet.Packet, state conntrack.State) bool {
 	if !r.notDst.match(pkt.Dst, pkt.EgressIface, true) {
 		return false
 	}
-	if len(r.connStates) > 0 && !slices.Contains(r.connStates, state) {
-		return false
-	}
-	if len(r.notConnStates) > 0 && slices.Contains(r.notConnStates, state) {
-		return false
+	if r.connStates|r.notConnStates != 0 {
+		var bit connStateMask
+		switch state {
+		case conntrack.StateNew:
+			bit = connStateNewMask
+		case conntrack.StateEstablished:
+			bit = connStateEstablishedMask
+		}
+		if r.connStates != 0 && r.connStates&bit == 0 {
+			return false
+		}
+		if r.notConnStates&bit != 0 {
+			return false
+		}
 	}
 	if r.payload != nil && !r.payload.Match(pkt.Payload) {
 		return false
