@@ -1,3 +1,6 @@
+build:
+	go build -o bin/fabricate ./fabricate/cmd
+
 static-check:
 	go vet ./...
 	golangci-lint run
@@ -5,4 +8,7 @@ static-check:
 test: static-check
 	go test ./... -vet=all -race -cover -coverprofile=coverage.out
 
-all: static-check test
+clean:
+	rm -rf bin/
+
+all: clean static-check test build

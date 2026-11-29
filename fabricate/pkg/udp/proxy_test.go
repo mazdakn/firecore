@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	luaHooks "github.com/mazdakn/fabricate/pkg/lua"
+	luaHooks "github.com/mazdakn/firecore/fabricate/pkg/lua"
 )
 
 func startUDPEchoServer(t *testing.T, prefix string) (*net.UDPConn, netip.AddrPort) {
@@ -110,7 +110,7 @@ end
 	if err != nil {
 		t.Fatalf("dial proxy: %v", err)
 	}
-	defer client.Close()
+	t.Cleanup(func() { _ = client.Close() })
 
 	if _, err := client.Write([]byte("hello")); err != nil {
 		t.Fatalf("write to proxy: %v", err)
@@ -143,7 +143,7 @@ end
 	if err != nil {
 		t.Fatalf("dial proxy: %v", err)
 	}
-	defer client.Close()
+	t.Cleanup(func() { _ = client.Close() })
 
 	if _, err := client.Write([]byte("blocked")); err != nil {
 		t.Fatalf("write to proxy: %v", err)
@@ -185,7 +185,7 @@ end
 	if err != nil {
 		t.Fatalf("dial proxy: %v", err)
 	}
-	defer client.Close()
+	t.Cleanup(func() { _ = client.Close() })
 
 	// 1. Send dropped datagram, followed by normal datagram
 	if _, err := client.Write([]byte("dropme")); err != nil {
@@ -357,7 +357,7 @@ func TestUDPProxyWireGuardHeaderObfuscation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial client proxy: %v", err)
 	}
-	defer wgClient.Close()
+	t.Cleanup(func() { _ = wgClient.Close() })
 
 	// 1. Send WireGuard Handshake Initiation (148 bytes, type=1).
 	initPkt := make([]byte, 148)

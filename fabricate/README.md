@@ -38,8 +38,8 @@ Built-in Lua helper modules (available globally and via `require`):
 
 ```bash
 # Client side (point WireGuard peer Endpoint to 127.0.0.1:51820)
-WG_OBFS_MODE=client ./bin/fabricate -local "" -udp-local 127.0.0.1:51820 -udp-remote <server-ip>:51821 -script scripts/wg_header_obfs.lua
+WG_OBFS_MODE=client ./bin/fabricate -local "" -udp-local 127.0.0.1:51820 -udp-remote <server-ip>:51821 -script fabricate/scripts/wg_header_obfs.lua
 
 # Server side (forwards de-obfuscated traffic to local WireGuard on 127.0.0.1:51820)
-WG_OBFS_MODE=server ./bin/fabricate -local "" -udp-local 0.0.0.0:51821 -udp-remote 127.0.0.1:51820 -script scripts/wg_header_obfs.lua
+WG_OBFS_MODE=server ./bin/fabricate -local "" -udp-local 0.0.0.0:51821 -udp-remote 127.0.0.1:51820 -script fabricate/scripts/wg_header_obfs.lua
 ```

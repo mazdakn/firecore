@@ -70,6 +70,7 @@ func main() {
 | `port` | Port numbers, well-known names, and ranges |
 | `set` | Named, reusable sets of IPs, ports, IP:port pairs, interfaces, and protocols |
 | `conntrack` | Connection-state tracking (new vs. established) |
+| `fabricate` | SOCKS5 and UDP proxy with Lua hooks (see [fabricate/README.md](fabricate/README.md)) |
 
 ## Testing
 

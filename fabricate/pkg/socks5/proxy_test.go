@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	luaHooks "github.com/mazdakn/fabricate/pkg/lua"
+	luaHooks "github.com/mazdakn/firecore/fabricate/pkg/lua"
 	gosocks5 "github.com/things-go/go-socks5"
 	"github.com/things-go/go-socks5/statute"
 )

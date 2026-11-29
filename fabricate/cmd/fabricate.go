@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mazdakn/fabricate/pkg/socks5"
-	"github.com/mazdakn/fabricate/pkg/udp"
+	"github.com/mazdakn/firecore/fabricate/pkg/socks5"
+	"github.com/mazdakn/firecore/fabricate/pkg/udp"
 )
 
 func main() {

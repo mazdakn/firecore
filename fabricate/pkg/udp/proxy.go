@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	luaHooks "github.com/mazdakn/fabricate/pkg/lua"
+	luaHooks "github.com/mazdakn/firecore/fabricate/pkg/lua"
 )
 
 const (

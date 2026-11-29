@@ -11,8 +11,8 @@
 --   WG_H1, WG_H2, WG_H3, WG_H4 = custom uint32 values (decimal or 0x... hex)
 --
 -- Example:
---   Client: WG_OBFS_MODE=client ./bin/fabricate -local "" -udp-local 127.0.0.1:51820 -udp-remote <server>:51821 -script scripts/wg_header_obfs.lua
---   Server: WG_OBFS_MODE=server ./bin/fabricate -local "" -udp-local 0.0.0.0:51821 -udp-remote 127.0.0.1:51820 -script scripts/wg_header_obfs.lua
+--   Client: WG_OBFS_MODE=client ./bin/fabricate -local "" -udp-local 127.0.0.1:51820 -udp-remote <server>:51821 -script fabricate/scripts/wg_header_obfs.lua
+--   Server: WG_OBFS_MODE=server ./bin/fabricate -local "" -udp-local 0.0.0.0:51821 -udp-remote 127.0.0.1:51820 -script fabricate/scripts/wg_header_obfs.lua
 
 local MODE = os.getenv("WG_OBFS_MODE") or "client"
 assert(MODE == "client" or MODE == "server", "WG_OBFS_MODE must be 'client' or 'server', got: " .. tostring(MODE))
