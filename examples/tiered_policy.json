@@ -1,0 +1,76 @@
+{
+  "version": "v1",
+  "name": "tiered-example",
+  "default_action": "accept",
+  "sets": {
+    "ip_sets": {
+      "blocked-egress": {
+        "include": ["198.51.100.0/24"]
+      },
+      "corp-internal": {
+        "include": ["10.0.0.0/8"],
+        "except": ["10.99.0.0/16"]
+      }
+    },
+    "port_sets": {
+      "web": {
+        "ports": [80, 443, "8080-8090"]
+      }
+    }
+  },
+  "tiers": [
+    {
+      "name": "security",
+      "order": 100,
+      "apply_default_on": "selected_only",
+      "default_action": "drop",
+      "policies": [
+        {
+          "name": "block-known-bad",
+          "order": 10,
+          "direction": "egress",
+          "selector": "env == 'prod'",
+          "rules": [
+            {
+              "name": "log-bad-attempt",
+              "action": "log",
+              "dst": { "ip_sets": ["blocked-egress"] }
+            },
+            {
+              "name": "drop-bad-egress",
+              "action": "drop",
+              "dst": { "ip_sets": ["blocked-egress"] }
+            },
+            {
+              "name": "pass-to-app-tier",
+              "action": "pass"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "application",
+      "order": 200,
+      "apply_default_on": "selected_only",
+      "default_action": "drop",
+      "policies": [
+        {
+          "name": "allow-web-ingress",
+          "order": 10,
+          "direction": "ingress",
+          "selector": "app == 'web'",
+          "rules": [
+            {
+              "name": "allow-corp-web",
+              "action": "accept",
+              "protos": ["tcp"],
+              "src": { "ip_sets": ["corp-internal"] },
+              "dst": { "port_sets": ["web"] }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
