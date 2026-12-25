@@ -1,5 +1,5 @@
-// Command firecore validates, evaluates, and traces generic firecore Standard
-// IR JSON policies from the command line.
+// Command firecore validates, lints, evaluates, and traces firecore Standard
+// IR JSON and Kubernetes NetworkPolicy JSON policies from the command line.
 package main
 
 import (
@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/mazdakn/firecore"
+	"github.com/mazdakn/firecore/k8s"
+	"github.com/mazdakn/firecore/lint"
 )
 
 func main() {
@@ -24,7 +26,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "validate":
-		return runValidate(args[1:], stdout, stderr)
+		return runValidate(args[1:], stdin, stdout, stderr)
+	case "lint":
+		return runLint(args[1:], stdin, stdout, stderr)
 	case "eval":
 		return runEvalOrTrace(false, args[1:], stdin, stdout, stderr)
 	case "trace":
@@ -43,8 +47,9 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, `Usage: firecore <command> [flags]
 
 Commands:
-  validate   Validate a firecore Standard IR JSON policy file
-  eval       Evaluate one or more packets against a policy IR
+  validate   Validate a firecore IR or Kubernetes NetworkPolicy JSON file
+  lint       Statically lint policies for conflicts, shadowing, hygiene, and security risks
+  eval       Evaluate one or more packets against a policy
   trace      Evaluate with a full tier/policy/rule trace
 
 Run "firecore <command> -h" for command-specific flags.`)
@@ -62,14 +67,16 @@ type validateSummary struct {
 	IfaceSets     int    `json:"iface_sets"`
 }
 
-func runValidate(args []string, stdout, stderr io.Writer) int {
+func runValidate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
-		filePath string
-		format   string
+		filePath  string
+		inputMode string
+		format    string
 	)
-	fs.StringVar(&filePath, "f", "", "Path to firecore IR JSON policy file (required)")
+	fs.StringVar(&filePath, "f", "", "Path to policy JSON file ('-' for stdin; required)")
+	fs.StringVar(&inputMode, "input", "auto", "Input format: auto, ir, or k8s")
 	fs.StringVar(&format, "format", "text", "Output format: text or json")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -83,7 +90,7 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	cfg, eng, err := loadPolicyFile(filePath)
+	cfg, eng, err := loadPolicyInput(filePath, inputMode, nil, stdin)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "validate: %v\n", err)
 		return 1
@@ -125,6 +132,165 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func runLint(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("lint", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var (
+		filePath      string
+		inputMode     string
+		inventoryPath string
+		format        string
+		failOn        string
+		enableStr     string
+		disableStr    string
+		minSevStr     string
+		listRules     bool
+	)
+	fs.StringVar(&filePath, "f", "", "Path to policy JSON file ('-' for stdin; required unless -list-rules)")
+	fs.StringVar(&inputMode, "input", "auto", "Input format: auto, ir, or k8s")
+	fs.StringVar(&inventoryPath, "inventory", "", "Optional path to workload inventory JSON file (enables FC301/FC302)")
+	fs.StringVar(&format, "format", "text", "Output format: text, json, or sarif")
+	fs.StringVar(&failOn, "fail-on", "error", "Exit non-zero on findings at or above severity: error, warning, info, or none")
+	fs.StringVar(&enableStr, "enable", "", "Comma-separated list of rule IDs or names to enable exclusively")
+	fs.StringVar(&disableStr, "disable", "", "Comma-separated list of rule IDs or names to disable")
+	fs.StringVar(&minSevStr, "min-severity", "", "Minimum severity to report: error, warning, or info")
+	fs.BoolVar(&listRules, "list-rules", false, "List all built-in lint rules and exit")
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	if listRules {
+		rules := lint.BuiltinRules()
+		if format == "json" {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(rules); err != nil {
+				_, _ = fmt.Fprintf(stderr, "lint: encode json: %v\n", err)
+				return 1
+			}
+			return 0
+		}
+		for _, r := range rules {
+			_, _ = fmt.Fprintf(stdout, "%-6s %-26s %-11s %-7s %s\n",
+				r.ID, r.Name, r.Category, r.DefaultSeverity, r.Description)
+		}
+		return 0
+	}
+
+	if filePath == "" {
+		_, _ = fmt.Fprintln(stderr, "lint: -f <policy.json> is required")
+		return 2
+	}
+	if format != "text" && format != "json" && format != "sarif" {
+		_, _ = fmt.Fprintf(stderr, "lint: unsupported format %q (supported: text, json, sarif)\n", format)
+		return 2
+	}
+
+	var failSev lint.Severity
+	if strings.ToLower(strings.TrimSpace(failOn)) != "none" {
+		sev, err := lint.ParseSeverity(failOn)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "lint: invalid -fail-on: %v\n", err)
+			return 2
+		}
+		failSev = sev
+	}
+
+	var opts lint.Options
+	if minSevStr != "" {
+		sev, err := lint.ParseSeverity(minSevStr)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "lint: invalid -min-severity: %v\n", err)
+			return 2
+		}
+		opts.MinSeverity = sev
+	}
+	opts.EnableRules = splitCSV(enableStr)
+	opts.DisableRules = splitCSV(disableStr)
+
+	var namedPorts map[string]uint16
+	if inventoryPath != "" {
+		inv, err := loadInventoryFile(inventoryPath)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "lint: load inventory: %v\n", err)
+			return 1
+		}
+		opts.Inventory = inv
+		namedPorts = collectInventoryNamedPorts(inv)
+	}
+
+	_, eng, err := loadPolicyInput(filePath, inputMode, namedPorts, stdin)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "lint: %v\n", err)
+		return 1
+	}
+
+	rep := lint.New(opts).Analyze(eng)
+	switch format {
+	case "json":
+		if err := rep.WriteJSON(stdout); err != nil {
+			_, _ = fmt.Fprintf(stderr, "lint: encode json: %v\n", err)
+			return 1
+		}
+	case "sarif":
+		if err := rep.WriteSARIF(stdout); err != nil {
+			_, _ = fmt.Fprintf(stderr, "lint: encode sarif: %v\n", err)
+			return 1
+		}
+	default:
+		if err := rep.WriteText(stdout); err != nil {
+			_, _ = fmt.Fprintf(stderr, "lint: write output: %v\n", err)
+			return 1
+		}
+	}
+
+	if failSev != "" && rep.HasSeverityAtLeast(failSev) {
+		return 1
+	}
+	return 0
+}
+
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for part := range strings.SplitSeq(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func loadInventoryFile(path string) (*lint.Inventory, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var inv lint.Inventory
+	if err := json.Unmarshal(raw, &inv); err != nil {
+		return nil, err
+	}
+	return &inv, nil
+}
+
+func collectInventoryNamedPorts(inv *lint.Inventory) map[string]uint16 {
+	if inv == nil {
+		return nil
+	}
+	out := make(map[string]uint16)
+	for _, w := range inv.Workloads {
+		for k, v := range w.NamedPorts {
+			if _, exists := out[k]; !exists {
+				out[k] = v
+			}
+		}
+	}
+	return out
+}
+
 type kvFlag map[string]string
 
 func (k *kvFlag) String() string { return "" }
@@ -156,6 +322,7 @@ func runEvalOrTrace(isTrace bool, args []string, stdin io.Reader, stdout, stderr
 
 	var (
 		policyPath   string
+		inputMode    string
 		packetPath   string
 		format       string
 		detailed     bool
@@ -173,7 +340,8 @@ func runEvalOrTrace(isTrace bool, args []string, stdin io.Reader, stdout, stderr
 		targetLabels kvFlag
 	)
 
-	fs.StringVar(&policyPath, "f", "", "Path to firecore IR JSON policy file (required)")
+	fs.StringVar(&policyPath, "f", "", "Path to policy JSON file ('-' for stdin; required)")
+	fs.StringVar(&inputMode, "input", "auto", "Input format: auto, ir, or k8s")
 	fs.StringVar(&packetPath, "p", "", "Path to packet JSON file (object, array, or NDJSON; '-' for stdin)")
 	fs.StringVar(&format, "format", "text", "Output format: text or json")
 	if isTrace {
@@ -204,7 +372,7 @@ func runEvalOrTrace(isTrace bool, args []string, stdin io.Reader, stdout, stderr
 		return 2
 	}
 
-	_, eng, err := loadPolicyFile(policyPath)
+	_, eng, err := loadPolicyInput(policyPath, inputMode, nil, stdin)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", cmdName, err)
 		return 1
@@ -291,22 +459,83 @@ func runEvalOrTrace(isTrace bool, args []string, stdin io.Reader, stdout, stderr
 	return 0
 }
 
-func loadPolicyFile(path string) (firecore.EngineConfig, *firecore.Engine, error) {
-	f, err := os.Open(path)
+func loadPolicyInput(path, inputMode string, namedPorts map[string]uint16, stdin io.Reader) (firecore.EngineConfig, *firecore.Engine, error) {
+	var (
+		raw        []byte
+		err        error
+		sourceFile string
+	)
+	if path == "-" {
+		raw, err = io.ReadAll(stdin)
+		sourceFile = "<stdin>"
+	} else {
+		raw, err = os.ReadFile(path)
+		sourceFile = path
+	}
 	if err != nil {
 		return firecore.EngineConfig{}, nil, err
 	}
-	defer func() { _ = f.Close() }()
 
-	cfg, err := firecore.LoadEngineConfigJSON(f)
-	if err != nil {
-		return firecore.EngineConfig{}, nil, err
+	mode := strings.ToLower(strings.TrimSpace(inputMode))
+	switch mode {
+	case "", "auto":
+		if k8s.IsKubernetesJSON(raw) {
+			mode = "k8s"
+		} else {
+			mode = "ir"
+		}
+	case "ir", "k8s":
+	default:
+		return firecore.EngineConfig{}, nil, fmt.Errorf("unsupported -input %q (supported: auto, ir, k8s)", inputMode)
 	}
+
+	var cfg firecore.EngineConfig
+	if mode == "k8s" {
+		nps, err := k8s.ParseNetworkPoliciesJSON(raw)
+		if err != nil {
+			return firecore.EngineConfig{}, nil, err
+		}
+		cfg, err = k8s.Translate(nps, k8s.TranslateOptions{
+			SourceFile: sourceFile,
+			NamedPorts: namedPorts,
+		})
+		if err != nil {
+			return firecore.EngineConfig{}, nil, err
+		}
+	} else {
+		cfg, err = firecore.ParseEngineConfigJSON(raw)
+		if err != nil {
+			return firecore.EngineConfig{}, nil, err
+		}
+		attachDefaultSourceFile(&cfg, sourceFile)
+	}
+
 	eng, err := firecore.NewEngine(cfg)
 	if err != nil {
 		return firecore.EngineConfig{}, nil, err
 	}
 	return cfg, eng, nil
+}
+
+func attachDefaultSourceFile(cfg *firecore.EngineConfig, file string) {
+	if file == "" {
+		return
+	}
+	for ti := range cfg.Tiers {
+		if cfg.Tiers[ti].Source != nil && cfg.Tiers[ti].Source.File == "" {
+			cfg.Tiers[ti].Source.File = file
+		}
+		for pi := range cfg.Tiers[ti].Policies {
+			if cfg.Tiers[ti].Policies[pi].Source != nil && cfg.Tiers[ti].Policies[pi].Source.File == "" {
+				cfg.Tiers[ti].Policies[pi].Source.File = file
+			}
+			for ri := range cfg.Tiers[ti].Policies[pi].Rules {
+				if cfg.Tiers[ti].Policies[pi].Rules[ri].Source != nil && cfg.Tiers[ti].Policies[pi].Rules[ri].Source.File == "" {
+					cfg.Tiers[ti].Policies[pi].Rules[ri].Source.File = file
+				}
+			}
+		}
+	}
 }
 
 func buildInlinePacketSpec(

@@ -180,50 +180,6 @@ func parseCIDROrIP(v string) (netip.Prefix, error) {
 	return netip.Prefix{}, fmt.Errorf("invalid IP/CIDR %q", v)
 }
 
-type ipList struct {
-	exact map[netip.Addr]struct{}
-	nets  []netip.Prefix
-}
-
-func newIPList(entries []string) (*ipList, error) {
-	if len(entries) == 0 {
-		return nil, nil
-	}
-	l := &ipList{}
-	for _, raw := range entries {
-		prefix, err := parseCIDROrIP(raw)
-		if err != nil {
-			return nil, err
-		}
-		if prefix.IsSingleIP() {
-			if l.exact == nil {
-				l.exact = make(map[netip.Addr]struct{})
-			}
-			l.exact[prefix.Addr()] = struct{}{}
-			continue
-		}
-		if !slices.Contains(l.nets, prefix) {
-			l.nets = append(l.nets, prefix)
-		}
-	}
-	return l, nil
-}
-
-func (l *ipList) match(ip netip.Addr) bool {
-	if l == nil {
-		return false
-	}
-	if _, ok := l.exact[ip]; ok {
-		return true
-	}
-	for _, prefix := range l.nets {
-		if prefix.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
 // IPSetConfig defines an immutable set of included IPs/CIDRs with optional
 // excluded IPs/CIDRs (e.g., Kubernetes ipBlock.except).
 type IPSetConfig struct {
@@ -231,10 +187,13 @@ type IPSetConfig struct {
 	Except  []string `json:"except,omitempty"`
 }
 
-// IPSet is an immutable, lock-free IP/CIDR matcher supporting exclusions.
+// IPSet is an immutable, lock-free IP/CIDR matcher supporting exclusions and
+// exact canonical interval set algebra for static analysis.
 type IPSet struct {
-	include *ipList
-	except  *ipList
+	v4         []v4Range
+	v6         []v6Range
+	includePfx []netip.Prefix
+	exceptPfx  []netip.Prefix
 }
 
 // NewIPSet compiles an IPSet from included and optional excluded IP/CIDR entries.
@@ -242,30 +201,218 @@ func NewIPSet(cfg IPSetConfig) (*IPSet, error) {
 	if len(cfg.Include) == 0 && len(cfg.Except) == 0 {
 		return &IPSet{}, nil
 	}
-	inc, err := newIPList(cfg.Include)
+	incV4, incV6, incPfx, err := parsePrefixesToRanges(cfg.Include)
 	if err != nil {
 		return nil, err
 	}
-	exc, err := newIPList(cfg.Except)
+	excV4, excV6, excPfx, err := parsePrefixesToRanges(cfg.Except)
 	if err != nil {
 		return nil, err
 	}
-	return &IPSet{include: inc, except: exc}, nil
+	return &IPSet{
+		v4:         diffV4Ranges(mergeV4Ranges(incV4), mergeV4Ranges(excV4)),
+		v6:         diffV6Ranges(mergeV6Ranges(incV6), mergeV6Ranges(excV6)),
+		includePfx: incPfx,
+		exceptPfx:  excPfx,
+	}, nil
+}
+
+func parsePrefixesToRanges(entries []string) ([]v4Range, []v6Range, []netip.Prefix, error) {
+	if len(entries) == 0 {
+		return nil, nil, nil, nil
+	}
+	var (
+		v4   []v4Range
+		v6   []v6Range
+		pfxs = make([]netip.Prefix, 0, len(entries))
+	)
+	for _, raw := range entries {
+		p, err := parseCIDROrIP(raw)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		pfxs = append(pfxs, p)
+		if p.Addr().Is4() {
+			v4 = append(v4, prefixToV4Range(p))
+		} else {
+			v6 = append(v6, prefixToV6Range(p))
+		}
+	}
+	return v4, v6, pfxs, nil
+}
+
+// AllIPv4 returns an IPSet matching the entire IPv4 space (0.0.0.0/0).
+func AllIPv4() *IPSet {
+	return &IPSet{v4: []v4Range{{lo: 0, hi: ^uint32(0)}}}
+}
+
+// AllIPv6 returns an IPSet matching the entire IPv6 space (::/0).
+func AllIPv6() *IPSet {
+	return &IPSet{v6: []v6Range{{lo: u128{}, hi: u128Max}}}
+}
+
+// AllIPs returns an IPSet matching both 0.0.0.0/0 and ::/0.
+func AllIPs() *IPSet {
+	return &IPSet{
+		v4: []v4Range{{lo: 0, hi: ^uint32(0)}},
+		v6: []v6Range{{lo: u128{}, hi: u128Max}},
+	}
 }
 
 // Match reports whether ip is in Include and not in Except.
 func (s *IPSet) Match(ip netip.Addr) bool {
-	if s == nil || s.include == nil || !ip.IsValid() {
+	if s == nil || !ip.IsValid() {
 		return false
 	}
 	ip = normalizeAddr(ip)
-	if !s.include.match(ip) {
+	if ip.Is4() {
+		return len(s.v4) > 0 && matchV4Ranges(s.v4, addrToU32(ip))
+	}
+	return len(s.v6) > 0 && matchV6Ranges(s.v6, addrToU128(ip))
+}
+
+// IsEmpty reports whether the effective set matches no IP addresses.
+func (s *IPSet) IsEmpty() bool {
+	return s == nil || (len(s.v4) == 0 && len(s.v6) == 0)
+}
+
+// HasV4 reports whether the set matches at least one IPv4 address.
+func (s *IPSet) HasV4() bool { return s != nil && len(s.v4) > 0 }
+
+// HasV6 reports whether the set matches at least one IPv6 address.
+func (s *IPSet) HasV6() bool { return s != nil && len(s.v6) > 0 }
+
+// CoversAllV4 reports whether the set covers the entire IPv4 space (0.0.0.0/0).
+func (s *IPSet) CoversAllV4() bool {
+	return s != nil && len(s.v4) == 1 && s.v4[0].lo == 0 && s.v4[0].hi == ^uint32(0)
+}
+
+// CoversAllV6 reports whether the set covers the entire IPv6 space (::/0).
+func (s *IPSet) CoversAllV6() bool {
+	return s != nil && len(s.v6) == 1 && s.v6[0].lo == (u128{}) && s.v6[0].hi == u128Max
+}
+
+// IsAll reports whether the set covers both all IPv4 and all IPv6 addresses.
+func (s *IPSet) IsAll() bool {
+	return s.CoversAllV4() && s.CoversAllV6()
+}
+
+// ContainsPrefix reports whether every address in p is matched by s.
+func (s *IPSet) ContainsPrefix(p netip.Prefix) bool {
+	if s == nil || !p.IsValid() {
 		return false
 	}
-	if s.except != nil && s.except.match(ip) {
+	p = normalizePrefix(p)
+	if p.Addr().Is4() {
+		return subsetV4Ranges([]v4Range{prefixToV4Range(p)}, s.v4)
+	}
+	return subsetV6Ranges([]v6Range{prefixToV6Range(p)}, s.v6)
+}
+
+// Overlaps reports whether s and other share at least one IP address.
+func (s *IPSet) Overlaps(other *IPSet) bool {
+	if s == nil || other == nil {
 		return false
 	}
-	return true
+	return overlapsV4Ranges(s.v4, other.v4) || overlapsV6Ranges(s.v6, other.v6)
+}
+
+// SubsetOf reports whether every IP matched by s is also matched by other.
+func (s *IPSet) SubsetOf(other *IPSet) bool {
+	if s.IsEmpty() {
+		return true
+	}
+	if other.IsEmpty() {
+		return false
+	}
+	return subsetV4Ranges(s.v4, other.v4) && subsetV6Ranges(s.v6, other.v6)
+}
+
+// Equal reports whether s and other match the exact same set of IPs.
+func (s *IPSet) Equal(other *IPSet) bool {
+	var sv4, ov4 []v4Range
+	var sv6, ov6 []v6Range
+	if s != nil {
+		sv4, sv6 = s.v4, s.v6
+	}
+	if other != nil {
+		ov4, ov6 = other.v4, other.v6
+	}
+	return slices.Equal(sv4, ov4) && slices.Equal(sv6, ov6)
+}
+
+// Union returns a new IPSet containing all IPs matched by either s or other.
+func (s *IPSet) Union(other *IPSet) *IPSet {
+	var v4 []v4Range
+	var v6 []v6Range
+	if s != nil {
+		v4 = append(v4, s.v4...)
+		v6 = append(v6, s.v6...)
+	}
+	if other != nil {
+		v4 = append(v4, other.v4...)
+		v6 = append(v6, other.v6...)
+	}
+	return &IPSet{
+		v4: mergeV4Ranges(v4),
+		v6: mergeV6Ranges(v6),
+	}
+}
+
+// Intersect returns a new IPSet containing all IPs matched by both s and other.
+func (s *IPSet) Intersect(other *IPSet) *IPSet {
+	if s.IsEmpty() || other.IsEmpty() {
+		return &IPSet{}
+	}
+	return &IPSet{
+		v4: intersectV4Ranges(s.v4, other.v4),
+		v6: intersectV6Ranges(s.v6, other.v6),
+	}
+}
+
+// Difference returns a new IPSet containing IPs matched by s but not by other.
+func (s *IPSet) Difference(other *IPSet) *IPSet {
+	if s.IsEmpty() {
+		return &IPSet{}
+	}
+	if other.IsEmpty() {
+		return &IPSet{v4: slices.Clone(s.v4), v6: slices.Clone(s.v6)}
+	}
+	return &IPSet{
+		v4: diffV4Ranges(s.v4, other.v4),
+		v6: diffV6Ranges(s.v6, other.v6),
+	}
+}
+
+// Prefixes returns the canonical minimal list of CIDR prefixes equivalent to s.
+func (s *IPSet) Prefixes() []netip.Prefix {
+	if s.IsEmpty() {
+		return nil
+	}
+	var out []netip.Prefix
+	for _, r := range s.v4 {
+		out = v4RangeToPrefixes(r, out)
+	}
+	for _, r := range s.v6 {
+		out = v6RangeToPrefixes(r, out)
+	}
+	return out
+}
+
+// IncludePrefixes returns a copy of the original normalized include prefixes.
+func (s *IPSet) IncludePrefixes() []netip.Prefix {
+	if s == nil || len(s.includePfx) == 0 {
+		return nil
+	}
+	return slices.Clone(s.includePfx)
+}
+
+// ExceptPrefixes returns a copy of the original normalized except prefixes.
+func (s *IPSet) ExceptPrefixes() []netip.Prefix {
+	if s == nil || len(s.exceptPfx) == 0 {
+		return nil
+	}
+	return slices.Clone(s.exceptPfx)
 }
 
 // PortSetConfig defines a set of exact ports and inclusive port ranges.
@@ -273,10 +420,9 @@ type PortSetConfig struct {
 	Ports []PortRange `json:"ports,omitempty"`
 }
 
-// PortSet is an immutable, lock-free port matcher supporting both exact ports
-// and port ranges.
+// PortSet is an immutable, lock-free port matcher backed by canonical merged
+// inclusive port intervals.
 type PortSet struct {
-	exact  map[uint16]struct{}
 	ranges []PortRange
 }
 
@@ -285,39 +431,122 @@ func NewPortSet(ports []PortRange) (*PortSet, error) {
 	if len(ports) == 0 {
 		return &PortSet{}, nil
 	}
-	ps := &PortSet{}
 	for _, pr := range ports {
 		if pr.End < pr.Start {
 			return nil, fmt.Errorf("invalid port range %d-%d: end must be >= start", pr.Start, pr.End)
 		}
-		if pr.IsSingle() {
-			if ps.exact == nil {
-				ps.exact = make(map[uint16]struct{})
-			}
-			ps.exact[pr.Start] = struct{}{}
-			continue
-		}
-		if !slices.Contains(ps.ranges, pr) {
-			ps.ranges = append(ps.ranges, pr)
-		}
 	}
-	return ps, nil
+	return &PortSet{ranges: mergePortRanges(ports)}, nil
+}
+
+// AllPorts returns a PortSet covering all ports 0-65535.
+func AllPorts() *PortSet {
+	return &PortSet{ranges: []PortRange{{Start: 0, End: 65535}}}
+}
+
+// AllNonZeroPorts returns a PortSet covering all active L4 ports 1-65535.
+func AllNonZeroPorts() *PortSet {
+	return &PortSet{ranges: []PortRange{{Start: 1, End: 65535}}}
 }
 
 // Match reports whether port matches any exact port or port range in the set.
 func (p *PortSet) Match(port uint16) bool {
-	if p == nil {
+	if p == nil || len(p.ranges) == 0 {
 		return false
 	}
-	if _, ok := p.exact[port]; ok {
+	return matchPortRanges(p.ranges, port)
+}
+
+// IsEmpty reports whether the PortSet matches no ports.
+func (p *PortSet) IsEmpty() bool {
+	return p == nil || len(p.ranges) == 0
+}
+
+// IsAll reports whether the PortSet covers all 65536 port numbers (0-65535).
+func (p *PortSet) IsAll() bool {
+	return p != nil && len(p.ranges) == 1 && p.ranges[0].Start == 0 && p.ranges[0].End == 65535
+}
+
+// Count returns the total number of distinct port numbers matched by p.
+func (p *PortSet) Count() int {
+	if p == nil {
+		return 0
+	}
+	total := 0
+	for _, r := range p.ranges {
+		total += int(r.End) - int(r.Start) + 1
+	}
+	return total
+}
+
+// Ranges returns a copy of the canonical sorted, merged port ranges.
+func (p *PortSet) Ranges() []PortRange {
+	if p == nil || len(p.ranges) == 0 {
+		return nil
+	}
+	return slices.Clone(p.ranges)
+}
+
+// Overlaps reports whether p and other share at least one port.
+func (p *PortSet) Overlaps(other *PortSet) bool {
+	if p.IsEmpty() || other.IsEmpty() {
+		return false
+	}
+	return overlapsPortRanges(p.ranges, other.ranges)
+}
+
+// SubsetOf reports whether every port in p is also in other.
+func (p *PortSet) SubsetOf(other *PortSet) bool {
+	if p.IsEmpty() {
 		return true
 	}
-	for _, r := range p.ranges {
-		if r.Contains(port) {
-			return true
-		}
+	if other.IsEmpty() {
+		return false
 	}
-	return false
+	return subsetPortRanges(p.ranges, other.ranges)
+}
+
+// Equal reports whether p and other match the exact same set of ports.
+func (p *PortSet) Equal(other *PortSet) bool {
+	var pr, or []PortRange
+	if p != nil {
+		pr = p.ranges
+	}
+	if other != nil {
+		or = other.ranges
+	}
+	return slices.Equal(pr, or)
+}
+
+// Union returns a new PortSet containing ports in either p or other.
+func (p *PortSet) Union(other *PortSet) *PortSet {
+	var all []PortRange
+	if p != nil {
+		all = append(all, p.ranges...)
+	}
+	if other != nil {
+		all = append(all, other.ranges...)
+	}
+	return &PortSet{ranges: mergePortRanges(all)}
+}
+
+// Intersect returns a new PortSet containing ports in both p and other.
+func (p *PortSet) Intersect(other *PortSet) *PortSet {
+	if p.IsEmpty() || other.IsEmpty() {
+		return &PortSet{}
+	}
+	return &PortSet{ranges: intersectPortRanges(p.ranges, other.ranges)}
+}
+
+// Difference returns a new PortSet containing ports in p but not in other.
+func (p *PortSet) Difference(other *PortSet) *PortSet {
+	if p.IsEmpty() {
+		return &PortSet{}
+	}
+	if other.IsEmpty() {
+		return &PortSet{ranges: slices.Clone(p.ranges)}
+	}
+	return &PortSet{ranges: diffPortRanges(p.ranges, other.ranges)}
 }
 
 // IPPortSetConfig defines a set of "ip:port" or "cidr,port-range" members.
@@ -325,20 +554,22 @@ type IPPortSetConfig struct {
 	Members []string `json:"members,omitempty"`
 }
 
-type ipPortMember struct {
-	net   netip.Prefix
-	ports PortRange
+// IPPortMember represents a normalized (CIDR, PortRange) member of an IPPortSet.
+type IPPortMember struct {
+	Net   netip.Prefix
+	Ports PortRange
 }
 
-func (m ipPortMember) isExact() bool {
-	return m.net.IsSingleIP() && m.ports.IsSingle()
+func (m IPPortMember) isExact() bool {
+	return m.Net.IsSingleIP() && m.Ports.IsSingle()
 }
 
 // IPPortSet is an immutable set of exact ip:port pairs and CIDR/port-range
 // members.
 type IPPortSet struct {
 	exact   map[netip.AddrPort]struct{}
-	members []ipPortMember
+	members []IPPortMember
+	all     []IPPortMember
 }
 
 // NewIPPortSet compiles an IPPortSet from string members.
@@ -352,11 +583,14 @@ func NewIPPortSet(entries []string) (*IPPortSet, error) {
 		if err != nil {
 			return nil, err
 		}
+		if !slices.Contains(s.all, m) {
+			s.all = append(s.all, m)
+		}
 		if m.isExact() {
 			if s.exact == nil {
 				s.exact = make(map[netip.AddrPort]struct{})
 			}
-			s.exact[netip.AddrPortFrom(m.net.Addr(), m.ports.Start)] = struct{}{}
+			s.exact[netip.AddrPortFrom(m.Net.Addr(), m.Ports.Start)] = struct{}{}
 			continue
 		}
 		if !slices.Contains(s.members, m) {
@@ -377,38 +611,120 @@ func (s *IPPortSet) Match(ap netip.AddrPort) bool {
 		return true
 	}
 	for _, m := range s.members {
-		if m.net.Contains(ip) && m.ports.Contains(p) {
+		if m.Net.Contains(ip) && m.Ports.Contains(p) {
 			return true
 		}
 	}
 	return false
 }
 
-func parseIPPortMember(v string) (ipPortMember, error) {
+// IsEmpty reports whether the IPPortSet has no members.
+func (s *IPPortSet) IsEmpty() bool {
+	return s == nil || len(s.all) == 0
+}
+
+// Members returns a copy of all normalized (Net, Ports) members in s.
+func (s *IPPortSet) Members() []IPPortMember {
+	if s == nil || len(s.all) == 0 {
+		return nil
+	}
+	return slices.Clone(s.all)
+}
+
+// Overlaps reports whether s and other share at least one (IP, port) pair.
+func (s *IPPortSet) Overlaps(other *IPPortSet) bool {
+	if s.IsEmpty() || other.IsEmpty() {
+		return false
+	}
+	for _, a := range s.all {
+		for _, b := range other.all {
+			if a.Ports.Start <= b.Ports.End && b.Ports.Start <= a.Ports.End && a.Net.Overlaps(b.Net) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// SubsetOf reports whether every (IP, port) member in s is covered by other.
+func (s *IPPortSet) SubsetOf(other *IPPortSet) bool {
+	if s.IsEmpty() {
+		return true
+	}
+	if other.IsEmpty() {
+		return false
+	}
+	for _, a := range s.all {
+		aIP := prefixToIPSet(a.Net)
+		aPorts := &PortSet{ranges: []PortRange{a.Ports}}
+		// Collect all members in other whose Net covers a.Net, and check if
+		// their port union covers a.Ports (sound and exact for single-member
+		// containment and multi-member port unions).
+		coveredPorts := &PortSet{}
+		exactCovered := false
+		for _, b := range other.all {
+			bIP := prefixToIPSet(b.Net)
+			if aIP.SubsetOf(bIP) {
+				coveredPorts = coveredPorts.Union(&PortSet{ranges: []PortRange{b.Ports}})
+				if aPorts.SubsetOf(coveredPorts) {
+					exactCovered = true
+					break
+				}
+			}
+		}
+		if !exactCovered {
+			// Also check if multiple members in other cover a.Net for all of a.Ports.
+			coveredIPs := &IPSet{}
+			for _, b := range other.all {
+				if a.Ports.Start >= b.Ports.Start && a.Ports.End <= b.Ports.End {
+					coveredIPs = coveredIPs.Union(prefixToIPSet(b.Net))
+					if aIP.SubsetOf(coveredIPs) {
+						exactCovered = true
+						break
+					}
+				}
+			}
+		}
+		if !exactCovered {
+			return false
+		}
+	}
+	return true
+}
+
+func prefixToIPSet(p netip.Prefix) *IPSet {
+	p = normalizePrefix(p)
+	if p.Addr().Is4() {
+		return &IPSet{v4: []v4Range{prefixToV4Range(p)}}
+	}
+	return &IPSet{v6: []v6Range{prefixToV6Range(p)}}
+}
+
+func parseIPPortMember(v string) (IPPortMember, error) {
 	ipExpr, portExpr, ok := strings.Cut(v, ",")
 	if !ok {
 		if ap, err := netip.ParseAddrPort(strings.TrimSpace(v)); err == nil {
 			addr := normalizeAddr(ap.Addr())
 			p := ap.Port()
-			return ipPortMember{
-				net:   netip.PrefixFrom(addr, addr.BitLen()),
-				ports: PortRange{Start: p, End: p},
+			return IPPortMember{
+				Net:   netip.PrefixFrom(addr, addr.BitLen()),
+				Ports: PortRange{Start: p, End: p},
 			}, nil
 		}
-		return ipPortMember{}, fmt.Errorf("invalid ipport member %q: expected format ip-or-cidr,port", v)
+		return IPPortMember{}, fmt.Errorf("invalid ipport member %q: expected format ip-or-cidr,port", v)
 	}
 	if strings.Contains(portExpr, ",") {
-		return ipPortMember{}, fmt.Errorf("invalid ipport member %q: expected format ip-or-cidr,port", v)
+		return IPPortMember{}, fmt.Errorf("invalid ipport member %q: expected format ip-or-cidr,port", v)
 	}
 	ipnet, err := parseCIDROrIP(ipExpr)
 	if err != nil {
-		return ipPortMember{}, fmt.Errorf("invalid ip in %q: %w", v, err)
+		return IPPortMember{}, fmt.Errorf("invalid ip in %q: %w", v, err)
 	}
 	pr, err := ParsePortRange(portExpr)
 	if err != nil {
-		return ipPortMember{}, fmt.Errorf("invalid port in %q: %w", v, err)
+		return IPPortMember{}, fmt.Errorf("invalid port in %q: %w", v, err)
 	}
-	return ipPortMember{net: ipnet, ports: pr}, nil
+	return IPPortMember{Net: ipnet, Ports: pr}, nil
 }
 
 // IfaceSetConfig defines a set of validated network interface names.
@@ -443,6 +759,108 @@ func (s *IfaceSet) Match(iface string) bool {
 	}
 	_, ok := s.names[iface]
 	return ok
+}
+
+// IsEmpty reports whether the IfaceSet matches no interfaces.
+func (s *IfaceSet) IsEmpty() bool {
+	return s == nil || len(s.names) == 0
+}
+
+// Names returns the sorted list of interface names in s.
+func (s *IfaceSet) Names() []string {
+	if s.IsEmpty() {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(s.names))
+}
+
+// Overlaps reports whether s and other share at least one interface name.
+func (s *IfaceSet) Overlaps(other *IfaceSet) bool {
+	if s.IsEmpty() || other.IsEmpty() {
+		return false
+	}
+	for k := range s.names {
+		if _, ok := other.names[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// SubsetOf reports whether every interface in s is also in other.
+func (s *IfaceSet) SubsetOf(other *IfaceSet) bool {
+	if s.IsEmpty() {
+		return true
+	}
+	if other.IsEmpty() {
+		return false
+	}
+	for k := range s.names {
+		if _, ok := other.names[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// Equal reports whether s and other contain the exact same interface names.
+func (s *IfaceSet) Equal(other *IfaceSet) bool {
+	return s.SubsetOf(other) && other.SubsetOf(s)
+}
+
+// Union returns a new IfaceSet containing interfaces in either s or other.
+func (s *IfaceSet) Union(other *IfaceSet) *IfaceSet {
+	m := make(map[string]struct{})
+	if s != nil {
+		for k := range s.names {
+			m[k] = struct{}{}
+		}
+	}
+	if other != nil {
+		for k := range other.names {
+			m[k] = struct{}{}
+		}
+	}
+	if len(m) == 0 {
+		return &IfaceSet{}
+	}
+	return &IfaceSet{names: m}
+}
+
+// Intersect returns a new IfaceSet containing interfaces in both s and other.
+func (s *IfaceSet) Intersect(other *IfaceSet) *IfaceSet {
+	if s.IsEmpty() || other.IsEmpty() {
+		return &IfaceSet{}
+	}
+	m := make(map[string]struct{})
+	for k := range s.names {
+		if _, ok := other.names[k]; ok {
+			m[k] = struct{}{}
+		}
+	}
+	if len(m) == 0 {
+		return &IfaceSet{}
+	}
+	return &IfaceSet{names: m}
+}
+
+// Difference returns a new IfaceSet containing interfaces in s but not in other.
+func (s *IfaceSet) Difference(other *IfaceSet) *IfaceSet {
+	if s.IsEmpty() {
+		return &IfaceSet{}
+	}
+	m := make(map[string]struct{})
+	for k := range s.names {
+		if other == nil {
+			m[k] = struct{}{}
+		} else if _, ok := other.names[k]; !ok {
+			m[k] = struct{}{}
+		}
+	}
+	if len(m) == 0 {
+		return &IfaceSet{}
+	}
+	return &IfaceSet{names: m}
 }
 
 // SetsConfig holds named reusable sets referenced by rules in an EngineConfig.
@@ -669,4 +1087,72 @@ func (s *SetSnapshot) WithIfaceSet(name string, set *IfaceSet) (*SetSnapshot, er
 	cp.ifaceSets = slices.Clone(s.ifaceSets)
 	cp.ifaceSets[id] = set
 	return &cp, nil
+}
+
+// IPSet returns the compiled IPSet for name, if present.
+func (s *SetSnapshot) IPSet(name string) (*IPSet, bool) {
+	id, ok := s.lookupIPSetID(name)
+	if !ok || int(id) >= len(s.ipSets) {
+		return nil, false
+	}
+	return s.ipSets[id], true
+}
+
+// IPSetNames returns the sorted names of all IPSets in s.
+func (s *SetSnapshot) IPSetNames() []string {
+	if s == nil || len(s.ipSetIdx) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(s.ipSetIdx))
+}
+
+// PortSet returns the compiled PortSet for name, if present.
+func (s *SetSnapshot) PortSet(name string) (*PortSet, bool) {
+	id, ok := s.lookupPortSetID(name)
+	if !ok || int(id) >= len(s.portSets) {
+		return nil, false
+	}
+	return s.portSets[id], true
+}
+
+// PortSetNames returns the sorted names of all PortSets in s.
+func (s *SetSnapshot) PortSetNames() []string {
+	if s == nil || len(s.portSetIdx) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(s.portSetIdx))
+}
+
+// IPPortSet returns the compiled IPPortSet for name, if present.
+func (s *SetSnapshot) IPPortSet(name string) (*IPPortSet, bool) {
+	id, ok := s.lookupIPPortSetID(name)
+	if !ok || int(id) >= len(s.ipPortSets) {
+		return nil, false
+	}
+	return s.ipPortSets[id], true
+}
+
+// IPPortSetNames returns the sorted names of all IPPortSets in s.
+func (s *SetSnapshot) IPPortSetNames() []string {
+	if s == nil || len(s.ipPortSetIdx) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(s.ipPortSetIdx))
+}
+
+// IfaceSet returns the compiled IfaceSet for name, if present.
+func (s *SetSnapshot) IfaceSet(name string) (*IfaceSet, bool) {
+	id, ok := s.lookupIfaceSetID(name)
+	if !ok || int(id) >= len(s.ifaceSets) {
+		return nil, false
+	}
+	return s.ifaceSets[id], true
+}
+
+// IfaceSetNames returns the sorted names of all IfaceSets in s.
+func (s *SetSnapshot) IfaceSetNames() []string {
+	if s == nil || len(s.ifaceSetIdx) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(s.ifaceSetIdx))
 }

@@ -196,3 +196,67 @@ func TestCLITraceDetailedAndStdin(t *testing.T) {
 		t.Fatalf("unexpected trace json result: %+v", res.Result)
 	}
 }
+
+func TestCLILintTextJSONSARIFAndK8sAutoDetect(t *testing.T) {
+	// 1. List rules
+	var out, errBuf bytes.Buffer
+	code := run([]string{"lint", "-list-rules"}, nil, &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "FC104") || !strings.Contains(out.String(), "FC203") {
+		t.Fatalf("lint -list-rules failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 2. Lint policy with error (contradictory rule) fails with default -fail-on error
+	badPolicy := writeTempFile(t, "bad_lint.json", `{
+		"version": "v1",
+		"name": "bad-lint",
+		"default_action": "drop",
+		"tiers": [{
+			"name": "main",
+			"apply_default_on": "always",
+			"default_action": "drop",
+			"policies": [{
+				"name": "p",
+				"rules": [{
+					"name": "dead",
+					"action": "accept",
+					"protos": ["tcp"],
+					"not_protos": ["tcp"]
+				}]
+			}]
+		}]
+	}`)
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"lint", "-f", badPolicy, "-format", "sarif"}, nil, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("expected exit 1 on error diagnostic, got %d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"version": "2.1.0"`) || !strings.Contains(out.String(), `"ruleId": "FC007"`) {
+		t.Fatalf("unexpected SARIF output:\n%s", out.String())
+	}
+
+	// 3. Auto-detect Kubernetes NetworkPolicy JSON from stdin with inventory
+	k8sNP := `{
+		"apiVersion": "networking.k8s.io/v1",
+		"kind": "NetworkPolicy",
+		"metadata": { "name": "expose-ssh", "namespace": "prod" },
+		"spec": {
+			"podSelector": { "matchLabels": { "app": "web" } },
+			"policyTypes": ["Ingress"],
+			"ingress": [{
+				"from": [{ "ipBlock": { "cidr": "0.0.0.0/0" } }],
+				"ports": [{ "protocol": "TCP", "port": 22 }]
+			}]
+		}
+	}`
+	invFile := writeTempFile(t, "inv.json", `{"workloads":[{"name":"web-1","namespace":"prod","labels":{"app":"web"}}]}`)
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"lint", "-f", "-", "-inventory", invFile, "-format", "json", "-fail-on", "warning"}, strings.NewReader(k8sNP), &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("expected exit 1 on warning with -fail-on warning, got %d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"FC201"`) || !strings.Contains(out.String(), `"FC203"`) {
+		t.Fatalf("expected FC201 and FC203 on K8s world-SSH policy:\n%s", out.String())
+	}
+}

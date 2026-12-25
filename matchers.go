@@ -228,6 +228,10 @@ func (h *endpointHalf) isEmpty() bool {
 		h.sel == nil)
 }
 
+func hasEndpointPort(ap netip.AddrPort) bool {
+	return ap.IsValid() && ap.Port() != 0
+}
+
 func (h *endpointHalf) match(ap netip.AddrPort, iface string, labels LabelLookup, snap *SetSnapshot, negate bool) bool {
 	if h == nil {
 		return true
@@ -239,13 +243,13 @@ func (h *endpointHalf) match(ap netip.AddrPort, iface string, labels LabelLookup
 		return false
 	}
 	if h.ports != nil {
-		matched := ap != (netip.AddrPort{}) && h.ports.Match(ap.Port())
+		matched := hasEndpointPort(ap) && h.ports.Match(ap.Port())
 		if matched == negate {
 			return false
 		}
 	}
 	if len(h.portSetIDs) > 0 {
-		matched := ap != (netip.AddrPort{}) && snap.matchAnyPortSet(h.portSetIDs, ap.Port())
+		matched := hasEndpointPort(ap) && snap.matchAnyPortSet(h.portSetIDs, ap.Port())
 		if matched == negate {
 			return false
 		}
@@ -290,11 +294,11 @@ func (h *endpointHalf) matchDetailed(prefix string, ap netip.AddrPort, iface str
 		record("ip_sets", snap.matchAnyIPSet(h.ipSetIDs, ap.Addr()) != negate)
 	}
 	if h.ports != nil {
-		matched := ap != (netip.AddrPort{}) && h.ports.Match(ap.Port())
+		matched := hasEndpointPort(ap) && h.ports.Match(ap.Port())
 		record("ports", matched != negate)
 	}
 	if len(h.portSetIDs) > 0 {
-		matched := ap != (netip.AddrPort{}) && snap.matchAnyPortSet(h.portSetIDs, ap.Port())
+		matched := hasEndpointPort(ap) && snap.matchAnyPortSet(h.portSetIDs, ap.Port())
 		record("port_sets", matched != negate)
 	}
 	if h.ipPorts != nil {

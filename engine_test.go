@@ -2,6 +2,7 @@ package firecore_test
 
 import (
 	"encoding/json"
+	"math"
 	"net/netip"
 	"strings"
 	"sync"
@@ -694,5 +695,102 @@ func BenchmarkRuleMatchFlowMeta(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		_ = r.Match(pkt)
+	}
+}
+
+func TestMatchAllPassPreservesEffectiveVerdict(t *testing.T) {
+	// Regression test: WithMatchAll must keep Verdict/FinalAction identical to
+	// standard evaluation even when a Pass rule in tier 1 is followed by an
+	// unreachable Drop rule in tier 1 and an Accept rule in tier 2.
+	eng, err := firecore.NewEngine(firecore.EngineConfig{
+		DefaultAction: firecore.Drop,
+		Tiers: []firecore.TierConfig{
+			{
+				Name:           "tier1",
+				Order:          10,
+				ApplyDefaultOn: firecore.DefaultSelectedOnly,
+				DefaultAction:  firecore.Drop,
+				Policies: []firecore.PolicyConfig{{
+					Name: "p1",
+					Rules: []firecore.RuleConfig{
+						{Name: "pass-all", Action: firecore.Pass},
+						{Name: "unreachable-log", Action: firecore.Log},
+						{Name: "unreachable-drop", Action: firecore.Drop},
+					},
+				}},
+			},
+			{
+				Name:           "tier2",
+				Order:          20,
+				ApplyDefaultOn: firecore.DefaultSelectedOnly,
+				DefaultAction:  firecore.Drop,
+				Policies: []firecore.PolicyConfig{{
+					Name: "p2",
+					Rules: []firecore.RuleConfig{
+						{Name: "allow-tier2", Action: firecore.Accept},
+					},
+				}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	pkt := &firecore.Packet{Proto: firecore.ProtoTCP}
+	normal, err := eng.Evaluate(pkt, firecore.WithDryRun())
+	if err != nil {
+		t.Fatalf("Evaluate normal: %v", err)
+	}
+	all, err := eng.Evaluate(pkt, firecore.WithDryRun(), firecore.WithMatchAll())
+	if err != nil {
+		t.Fatalf("Evaluate matchAll: %v", err)
+	}
+	if normal.FinalAction != firecore.Accept || normal.MatchedTier != "tier2" {
+		t.Fatalf("normal = (%v, %q); want (accept, tier2)", normal.FinalAction, normal.MatchedTier)
+	}
+	if all.FinalAction != normal.FinalAction || all.Verdict != normal.Verdict || all.MatchedTier != normal.MatchedTier || all.MatchedRuleID != normal.MatchedRuleID {
+		t.Fatalf("WithMatchAll diverged from normal verdict: got (%v, %v, %q, %q); want (%v, %v, %q, %q)",
+			all.FinalAction, all.Verdict, all.MatchedTier, all.MatchedRuleID,
+			normal.FinalAction, normal.Verdict, normal.MatchedTier, normal.MatchedRuleID)
+	}
+	if len(all.Logs) != 0 {
+		t.Fatalf("unreachable log after Pass should not appear in effective Logs: %+v", all.Logs)
+	}
+	if len(all.Matches) != 4 {
+		t.Fatalf("WithMatchAll Matches len = %d; want 4 (%+v)", len(all.Matches), all.Matches)
+	}
+}
+
+func TestBareIPDoesNotMatchPortZeroAndNaNOrderRejected(t *testing.T) {
+	// Bare IP (port 0) must not match positive port criteria including 0-1024.
+	r, err := firecore.NewRule(firecore.RuleConfig{
+		Action: firecore.Accept,
+		Dst:    firecore.EndpointMatch{Ports: []firecore.PortRange{{Start: 0, End: 1024}}},
+	})
+	if err != nil {
+		t.Fatalf("NewRule: %v", err)
+	}
+	spec := firecore.PacketSpec{Proto: firecore.ProtoICMP, Dst: "10.0.0.1"}
+	pkt, err := spec.ToPacket()
+	if err != nil {
+		t.Fatalf("ToPacket: %v", err)
+	}
+	if r.Match(&pkt) {
+		t.Fatal("bare IP packet should not match positive port range 0-1024")
+	}
+
+	// NaN / Inf orders must fail compile.
+	if _, err := firecore.NewEngine(firecore.EngineConfig{
+		Tiers: []firecore.TierConfig{{Name: "bad", Order: math.NaN()}},
+	}); err == nil {
+		t.Fatal("expected error for NaN tier order")
+	}
+	if _, err := firecore.NewEngine(firecore.EngineConfig{
+		Tiers: []firecore.TierConfig{{
+			Name:     "ok",
+			Policies: []firecore.PolicyConfig{{Name: "bad", Order: math.Inf(1)}},
+		}},
+	}); err == nil {
+		t.Fatal("expected error for +Inf policy order")
 	}
 }

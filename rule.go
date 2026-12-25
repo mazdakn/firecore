@@ -174,6 +174,7 @@ type Rule struct {
 
 	ipFragment *bool
 	payload    *regexp.Regexp
+	cfg        RuleConfig
 
 	packetCount atomic.Uint64
 	byteCount   atomic.Uint64
@@ -197,6 +198,7 @@ func compileRule(cfg RuleConfig, snap *SetSnapshot, requireAction bool) (*Rule, 
 		order:  cfg.Order,
 		action: cfg.Action,
 		source: cfg.Source.Clone(),
+		cfg:    cloneRuleConfig(cfg),
 	}
 
 	if cfg.IPFragment != nil {

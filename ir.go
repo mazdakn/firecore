@@ -21,6 +21,10 @@ type SourceRef struct {
 	Name        string            `json:"name,omitempty"`
 	Section     string            `json:"section,omitempty"`
 	Index       int               `json:"index,omitempty"`
+	File        string            `json:"file,omitempty"`
+	Line        int               `json:"line,omitempty"`
+	Column      int               `json:"column,omitempty"`
+	Path        string            `json:"path,omitempty"`
 	Annotations map[string]string `json:"annotations,omitempty"`
 }
 

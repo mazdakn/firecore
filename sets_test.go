@@ -180,3 +180,95 @@ func TestSetSnapshotImmutableCopy(t *testing.T) {
 		t.Fatalf("p1 original after snap2 = %v; want accept", got)
 	}
 }
+
+func TestIPSetAlgebraAndPrefixes(t *testing.T) {
+	// Include 10.0.0.0/24 except 10.0.0.0/25 => effectively 10.0.0.128/25
+	s1, err := firecore.NewIPSet(firecore.IPSetConfig{
+		Include: []string{"10.0.0.0/24"},
+		Except:  []string{"10.0.0.0/25"},
+	})
+	if err != nil {
+		t.Fatalf("NewIPSet s1: %v", err)
+	}
+	s2, err := firecore.NewIPSet(firecore.IPSetConfig{Include: []string{"10.0.0.128/25"}})
+	if err != nil {
+		t.Fatalf("NewIPSet s2: %v", err)
+	}
+	if !s1.Equal(s2) {
+		t.Fatalf("expected s1 == s2; s1 prefixes=%v s2 prefixes=%v", s1.Prefixes(), s2.Prefixes())
+	}
+	if pfxs := s1.Prefixes(); len(pfxs) != 1 || pfxs[0].String() != "10.0.0.128/25" {
+		t.Fatalf("unexpected canonical prefixes: %v", pfxs)
+	}
+
+	// Complete exclusion => IsEmpty() == true
+	empty, err := firecore.NewIPSet(firecore.IPSetConfig{
+		Include: []string{"10.1.0.0/16"},
+		Except:  []string{"10.0.0.0/8"},
+	})
+	if err != nil {
+		t.Fatalf("NewIPSet empty: %v", err)
+	}
+	if !empty.IsEmpty() {
+		t.Fatalf("expected empty IPSet, got prefixes=%v", empty.Prefixes())
+	}
+
+	// Universal checks (IPv4 + IPv6)
+	v4All, _ := firecore.NewIPSet(firecore.IPSetConfig{Include: []string{"0.0.0.0/1", "128.0.0.0/1"}})
+	if !v4All.CoversAllV4() || v4All.CoversAllV6() || v4All.IsAll() {
+		t.Fatalf("unexpected v4All coverage: v4=%v v6=%v all=%v", v4All.CoversAllV4(), v4All.CoversAllV6(), v4All.IsAll())
+	}
+	v6All, _ := firecore.NewIPSet(firecore.IPSetConfig{Include: []string{"::/1", "8000::/1"}})
+	if !v6All.CoversAllV6() || !v4All.Union(v6All).IsAll() {
+		t.Fatalf("expected v4All U v6All == IsAll")
+	}
+
+	// IPv6 diff + prefixes round-trip
+	v6Sub, _ := firecore.NewIPSet(firecore.IPSetConfig{
+		Include: []string{"2001:db8::/32"},
+		Except:  []string{"2001:db8::/33"},
+	})
+	if pfxs := v6Sub.Prefixes(); len(pfxs) != 1 || pfxs[0].String() != "2001:db8:8000::/33" {
+		t.Fatalf("unexpected v6Sub prefixes: %v", pfxs)
+	}
+	if !v6Sub.SubsetOf(v6All) || !v6Sub.Overlaps(v6All) {
+		t.Fatal("expected v6Sub subset/overlaps v6All")
+	}
+}
+
+func TestPortSetAndIfaceSetAlgebra(t *testing.T) {
+	p1, err := firecore.NewPortSet([]firecore.PortRange{
+		{Start: 80, End: 90},
+		{Start: 85, End: 100},
+		{Start: 101, End: 105},
+	})
+	if err != nil {
+		t.Fatalf("NewPortSet p1: %v", err)
+	}
+	if ranges := p1.Ranges(); len(ranges) != 1 || ranges[0] != (firecore.PortRange{Start: 80, End: 105}) {
+		t.Fatalf("expected merged [80-105], got %v", ranges)
+	}
+	p2, _ := firecore.NewPortSet([]firecore.PortRange{{Start: 85, End: 95}})
+	if !p2.SubsetOf(p1) || p1.SubsetOf(p2) {
+		t.Fatal("PortSet SubsetOf mismatch")
+	}
+	diff := p1.Difference(p2)
+	if diff.Count() != (105-80+1)-(95-85+1) {
+		t.Fatalf("diff.Count() = %d; want 15", diff.Count())
+	}
+
+	if1, _ := firecore.NewIfaceSet([]string{"eth0", "eth1"})
+	if2, _ := firecore.NewIfaceSet([]string{"eth1", "eth2"})
+	if !if1.Overlaps(if2) || !if1.Intersect(if2).Equal(mustIfaceSet(t, "eth1")) {
+		t.Fatal("IfaceSet algebra mismatch")
+	}
+}
+
+func mustIfaceSet(t *testing.T, names ...string) *firecore.IfaceSet {
+	t.Helper()
+	s, err := firecore.NewIfaceSet(names)
+	if err != nil {
+		t.Fatalf("NewIfaceSet: %v", err)
+	}
+	return s
+}

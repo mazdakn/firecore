@@ -164,3 +164,71 @@ func TestSelectorMatchZeroAllocs(t *testing.T) {
 		t.Fatalf("Selector.Match allocated %.1f times/op; want 0", allocs)
 	}
 }
+
+func TestSelectorAnalysisSatSubsumptionAndAST(t *testing.T) {
+	mustParse := func(expr string) *selector.Selector {
+		t.Helper()
+		s, err := selector.Parse(expr)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", expr, err)
+		}
+		return s
+	}
+
+	// Satisfiability & contradictions
+	unsat := mustParse("env == 'prod' && env == 'dev'")
+	if unsat.IsSatisfiable() {
+		t.Fatal("env == 'prod' && env == 'dev' should be unsatisfiable")
+	}
+	unsatHas := mustParse("app == 'web' && !has(app)")
+	if unsatHas.IsSatisfiable() {
+		t.Fatal("app == 'web' && !has(app) should be unsatisfiable")
+	}
+
+	satOther := mustParse("has(env) && env != 'prod' && env != 'dev'")
+	w, ok := satOther.Witness()
+	if !ok || !satOther.Match(w) {
+		t.Fatalf("expected valid witness for %q, got (%v, %v)", satOther.String(), w, ok)
+	}
+
+	// Tautology
+	taut := mustParse("app == 'web' || app != 'web'")
+	if !taut.IsTautology() {
+		t.Fatal("app == 'web' || app != 'web' should be a tautology")
+	}
+
+	// Subsumption & equivalence
+	narrow := mustParse("app == 'web' && env == 'prod'")
+	broad := mustParse("app == 'web'")
+	hasApp := mustParse("has(app)")
+	if !narrow.SubsetOf(broad) || broad.SubsetOf(narrow) {
+		t.Fatal("expected narrow <= broad and !(broad <= narrow)")
+	}
+	if !broad.SubsetOf(hasApp) {
+		t.Fatal("expected app == 'web' <= has(app)")
+	}
+	eq1 := mustParse("env in {'prod', 'staging'}")
+	eq2 := mustParse("env == 'prod' || env == 'staging'")
+	if !eq1.Equal(eq2) {
+		t.Fatal("expected in-set and OR-equality selectors to be equivalent")
+	}
+
+	// Overlap
+	otherEnv := mustParse("env == 'dev'")
+	if narrow.Overlaps(otherEnv) {
+		t.Fatal("prod and dev should not overlap")
+	}
+	if !broad.Overlaps(otherEnv) {
+		t.Fatal("app == 'web' and env == 'dev' should overlap")
+	}
+
+	// AST & Keys
+	ast := narrow.AST()
+	if ast.Kind != selector.KindAnd || len(ast.Children) != 2 {
+		t.Fatalf("unexpected AST: %+v", ast)
+	}
+	keys := narrow.Keys()
+	if len(keys) != 2 || keys[0] != "app" || keys[1] != "env" {
+		t.Fatalf("unexpected Keys: %v", keys)
+	}
+}

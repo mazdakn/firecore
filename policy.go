@@ -3,6 +3,7 @@ package firecore
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/mazdakn/firecore/selector"
@@ -20,6 +21,9 @@ type Policy struct {
 }
 
 func compilePolicy(cfg PolicyConfig, snap *SetSnapshot) (*Policy, error) {
+	if math.IsNaN(cfg.Order) || math.IsInf(cfg.Order, 0) {
+		return nil, fmt.Errorf("policy %q: order must be a finite number", cfg.Name)
+	}
 	if err := cfg.Direction.Validate(); err != nil {
 		return nil, fmt.Errorf("policy %q: %w", cfg.Name, err)
 	}

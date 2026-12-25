@@ -359,7 +359,9 @@ func (e *Engine) EvaluateWithSets(pkt *Packet, snap *SetSnapshot, opts ...EvalOp
 						Criteria: criteria,
 					}
 					res.Trace = append(res.Trace, ev)
-					res.Logs = append(res.Logs, ev)
+					if !decided && !passed {
+						res.Logs = append(res.Logs, ev)
+					}
 					res.Matches = append(res.Matches, MatchRef{
 						Tier:   t.name,
 						Policy: p.name,
@@ -405,7 +407,7 @@ func (e *Engine) EvaluateWithSets(pkt *Packet, snap *SetSnapshot, opts ...EvalOp
 					Source:   r.source.Clone(),
 					Criteria: criteria,
 				})
-				if !decided {
+				if !decided && !passed {
 					decided = true
 					res.Verdict = r.action
 					res.FinalAction = r.action

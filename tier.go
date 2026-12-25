@@ -3,6 +3,7 @@ package firecore
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 )
 
@@ -17,6 +18,9 @@ type Tier struct {
 }
 
 func compileTier(cfg TierConfig, snap *SetSnapshot) (*Tier, error) {
+	if math.IsNaN(cfg.Order) || math.IsInf(cfg.Order, 0) {
+		return nil, fmt.Errorf("tier %q: order must be a finite number", cfg.Name)
+	}
 	if err := cfg.DefaultAction.ValidateTierDefault(); err != nil {
 		return nil, fmt.Errorf("tier %q: %w", cfg.Name, err)
 	}
